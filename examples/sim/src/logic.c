@@ -1,0 +1,78 @@
+/* Example "logic" file for the host build (crepe-sim): no hardware headers. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include "logic.h"
+#include "crepe_host.h"
+
+static int32_t counter;
+
+/* Add two numbers. */
+int32_t add(int32_t a, int32_t b) { return a + b; }
+
+/* Pretend LED: remembers the last level. */
+void led_on(pin_t pin) { (void)pin; counter++; }
+
+uint16_t adc_read(uint8_t ch) { return (uint16_t)(512u + ch); }
+
+float scale(float x, float k) { return x * k; }
+
+double half(double x) { return x / 2.0; }
+
+int16_t neg(int16_t v) { return (int16_t)-v; }
+
+bool is_even(int v) { return (v % 2) == 0; }
+
+uint32_t counter_get(void) { return (uint32_t)counter; }
+
+int8_t sat_add_i8(int8_t a, int8_t b)
+{
+    int s = a + b;
+    return (int8_t)(s > 127 ? 127 : s < -128 ? -128 : s);
+}
+
+/* Prints raw text on the wire, like Serial.print on a single-UART board. */
+void say_hello(void) { crepe_host_print("hello from sim\n"); }
+
+/* Move a point by (dx, dy). */
+void point_move(point_t *p, int16_t dx, int16_t dy) { p->x += dx; p->y += dy; }
+
+/* Squared distance from the origin. */
+int32_t point_norm2(point_t p) { return (int32_t)p.x * p.x + (int32_t)p.y * p.y; }
+
+point_t point_make(int16_t x, int16_t y) { point_t p = { x, y }; return p; }
+
+/* Fill in a reading of sensor `id`. */
+bool sensor_read(uint8_t id, struct sensor *out)
+{
+    out->id = id;
+    out->temp = 21.5f + id;
+    strcpy(out->name, "temp");
+    out->hist[0] = 10; out->hist[1] = 20; out->hist[2] = 33;
+    out->pos.x = (int16_t)(id * 2);
+    out->pos.y = -1;
+    return true;
+}
+
+float sensor_avg(const struct sensor *s) { return (s->hist[0] + s->hist[1] + s->hist[2]) / 3.0f; }
+
+void get_counter(uint32_t *out) { *out = (uint32_t)counter; }
+
+/* Write 0, 2, 4, ... into buf. */
+uint8_t fill(uint8_t *buf, uint8_t len)
+{
+    uint8_t i;
+    for (i = 0; i < len; i++) buf[i] = (uint8_t)(i * 2);
+    return len;
+}
+
+void name_get(char *out) { strcpy(out, "sim"); }
+
+/* Prints a string, returns its length. */
+unsigned int lcd_print(const char *s) { return (unsigned int)strlen(s); }
+
+/* not bound: */
+static int helper(int x) { return x * 2; }
+int _internal(void) { return helper(1); }
+// @norpc
+void dangerous(void) {}

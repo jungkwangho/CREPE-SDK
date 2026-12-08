@@ -1,0 +1,6 @@
+.pio/
+__pycache__/
+/build/
+/examples/*/src/rpc_table.c
+/examples/*/src/rpc_table_cpp.cpp
+/examples/*/rpc_manifest.json

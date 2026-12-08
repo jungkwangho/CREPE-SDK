@@ -1,0 +1,229 @@
+/* crepe_port_host.c - host port: the runtime as a TCP server ("crepe-sim").
+ *
+ * Built with CREPE_PORT_HOST.  One client at a time on 127.0.0.1:<port>.
+ * MEM_READ/WRITE address a virtual RAM window (crepe_host_ram) announced in
+ * HELLO as 0x20000000.. (docs/protocol.md 1).
+ *
+ *   crepe-sim [--port N]     N = 0 picks a free port; the chosen port is
+ *                            printed as "crepe-sim listening on 127.0.0.1:N"
+ */
+#if defined(CREPE_PORT_HOST) && !defined(CREPE_HOST_NO_MAIN)
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "crepe.h"
+#include "crepe_host.h"
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+typedef SOCKET sock_t;
+#define BAD_SOCK INVALID_SOCKET
+#define closesock closesocket
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#include <errno.h>
+typedef int sock_t;
+#define BAD_SOCK (-1)
+#define closesock close
+#endif
+
+uint8_t crepe_host_ram[CREPE_HOST_RAM_SIZE];
+
+static sock_t lsock = BAD_SOCK, csock = BAD_SOCK;
+static uint8_t rxb[512];
+static int rxn, rxi;
+static uint8_t txb[1024];
+static int txn;
+
+static void set_nonblock(sock_t s)
+{
+#ifdef _WIN32
+    u_long one = 1;
+    ioctlsocket(s, FIONBIO, &one);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+#endif
+}
+
+#ifdef CREPE_SIM_COVERAGE
+/* Coverage builds (tools/coverage.py): the tests kill crepe-sim, so the profile
+ * is written as we go - to a temporary file that then replaces
+ * $CREPE_SIM_PROFILE in one step, so a kill never leaves a torn file. */
+int __llvm_profile_write_file(void);
+void __llvm_profile_set_filename(const char *name);
+static void cov_dump(void)
+{
+    static char fin[600], tmp[620];
+    const char *dir = getenv("CREPE_SIM_PROFILE_DIR");
+    if (!dir) return;
+    if (!fin[0]) {
+#ifdef _WIN32
+        snprintf(fin, sizeof fin, "%s/sim-%lu.profraw", dir, (unsigned long)GetCurrentProcessId());
+#else
+        snprintf(fin, sizeof fin, "%s/sim-%lu.profraw", dir, (unsigned long)getpid());
+#endif
+        snprintf(tmp, sizeof tmp, "%s.tmp", fin);
+    }
+    __llvm_profile_set_filename(tmp);
+    if (__llvm_profile_write_file() != 0) return;
+#ifdef _WIN32
+    MoveFileExA(tmp, fin, MOVEFILE_REPLACE_EXISTING);
+#else
+    rename(tmp, fin);
+#endif
+}
+#define COV_DUMP() cov_dump()
+#else
+#define COV_DUMP() ((void)0)
+#endif
+
+static void drop_client(void)
+{
+    if (csock != BAD_SOCK) {
+        closesock(csock);
+        csock = BAD_SOCK;
+        printf("[sim] client disconnected\n");
+        fflush(stdout);
+        COV_DUMP();
+    }
+    rxn = rxi = 0;
+    txn = 0;
+}
+
+int16_t crepe_port_getc(void)
+{
+    if (rxi < rxn) return rxb[rxi++];
+    if (csock == BAD_SOCK) return -1;
+    rxi = 0;
+    rxn = (int)recv(csock, (char *)rxb, sizeof rxb, 0);
+    if (rxn > 0) return rxb[rxi++];
+#ifdef _WIN32
+    if (rxn < 0 && WSAGetLastError() == WSAEWOULDBLOCK) { rxn = 0; return -1; }
+#else
+    if (rxn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { rxn = 0; return -1; }
+#endif
+    drop_client();                      /* 0 = orderly close, <0 = error */
+    return -1;
+}
+
+void crepe_port_putc(uint8_t b)
+{
+    if (txn == (int)sizeof txb) crepe_port_flush();
+    txb[txn++] = b;
+}
+
+void crepe_port_flush(void)
+{
+    int off = 0;
+    while (csock != BAD_SOCK && off < txn) {
+        int k = (int)send(csock, (const char *)txb + off, txn - off, 0);
+        if (k > 0) { off += k; continue; }
+#ifdef _WIN32
+        if (WSAGetLastError() == WSAEWOULDBLOCK) { Sleep(1); continue; }
+#else
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { usleep(1000); continue; }
+#endif
+        drop_client();
+        break;
+    }
+    txn = 0;
+}
+
+uint32_t crepe_micros(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (uint32_t)((c.QuadPart * 1000000) / f.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000000u + ts.tv_nsec / 1000);
+#endif
+}
+
+/* Raw bytes on the same "wire", outside any frame: what Serial.print does on
+ * a single-UART board.  The PC shows them as [log]. */
+void crepe_host_print(const char *s)
+{
+    while (*s) crepe_port_putc((uint8_t)*s++);
+    crepe_port_flush();
+}
+
+static void wait_io(void)
+{
+    fd_set rd;
+    struct timeval tv;
+    sock_t s = (csock != BAD_SOCK) ? csock : lsock;
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    tv.tv_sec = 0;
+    tv.tv_usec = 2000;
+    select((int)s + 1, &rd, NULL, NULL, &tv);
+}
+
+int main(int argc, char **argv)
+{
+    struct sockaddr_in a;
+    socklen_t alen = sizeof a;
+    int port = 5555, i, one = 1;
+
+    for (i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--port")) port = atoi(argv[++i]);
+
+#ifdef _WIN32
+    {
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+    }
+#endif
+    lsock = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(lsock, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    if (bind(lsock, (struct sockaddr *)&a, sizeof a) != 0 || listen(lsock, 1) != 0) {
+        fprintf(stderr, "crepe-sim: cannot listen on port %d\n", port);
+        return 1;
+    }
+    getsockname(lsock, (struct sockaddr *)&a, &alen);
+    set_nonblock(lsock);
+    printf("crepe-sim listening on 127.0.0.1:%u\n", ntohs(a.sin_port));
+    fflush(stdout);
+
+    for (;;) {
+        if (csock == BAD_SOCK) {
+            sock_t c = accept(lsock, NULL, NULL);
+            if (c != BAD_SOCK) {
+                csock = c;
+                set_nonblock(csock);
+                setsockopt(csock, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+                printf("[sim] client connected\n");
+                fflush(stdout);
+            }
+        }
+        crepe_poll();
+        if (rxi >= rxn) wait_io();
+#ifdef CREPE_SIM_COVERAGE
+        {
+            static unsigned ticks;
+            if (++ticks % 50 == 0) COV_DUMP();
+        }
+#endif
+    }
+}
+
+#endif

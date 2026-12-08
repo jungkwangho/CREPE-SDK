@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Host builds of the C runtime: unit tests, golden vector test, crepe-sim.
+
+  python tools/build_host.py test                 build + run C tests
+  python tools/build_host.py sim <project> [-o exe]
+        build crepe-sim from <project>/src/*.c + <project>/src/rpc_table.c
+
+Compiler: $CREPE_CC or $CC if set (cl forces MSVC on Windows), else gcc/clang on PATH, else MSVC (located via vswhere).
+CREPE_COVERAGE=1 adds clang source-based coverage flags (see tools/coverage.py);
+CREPE_TEST_OUT overrides the build directory.
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RT = os.path.join(ROOT, "runtime")
+RT_SRC = [os.path.join(RT, "src", f) for f in ("crepe_frame.c", "crepe_core.c", "crepe_codec.c")]
+OUT = os.environ.get("CREPE_TEST_OUT") or os.path.join(ROOT, "build", "host")
+COVERAGE = os.environ.get("CREPE_COVERAGE") == "1"
+
+
+def msvc_env():
+    cache = os.path.join(OUT, "msvc_env.json")
+    if os.path.exists(cache):
+        with open(cache) as f:
+            return json.load(f)
+    vswhere = os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe")
+    path = subprocess.check_output([vswhere, "-latest", "-products", "*", "-requires",
+                                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                                    "-property", "installationPath"], text=True).strip()
+    vcvars = os.path.join(path, "VC", "Auxiliary", "Build", "vcvars64.bat")
+    penv = dict(os.environ)
+    penv["PATH"] = os.path.dirname(vswhere) + os.pathsep + penv.get("PATH", "")
+    out = subprocess.check_output('cmd /c ""%s" >nul && set"' % vcvars, text=True, shell=True, env=penv)
+    env = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    os.makedirs(OUT, exist_ok=True)
+    with open(cache, "w") as f:
+        json.dump(env, f)
+    return env
+
+
+def toolchain():
+    cc = os.environ.get("CREPE_CC") or os.environ.get("CC")
+    force_msvc = os.name == "nt" and cc in ("cl", "cl.exe", "msvc")
+    if not force_msvc:
+        cc = cc or shutil.which("gcc") or shutil.which("clang")
+    if cc and not force_msvc:
+        env = None
+        # clang targeting MSVC needs the Windows SDK / CRT paths of vcvars
+        if os.name == "nt" and "clang" in os.path.basename(cc).lower() and "INCLUDE" not in os.environ:
+            env = msvc_env()
+        return ("gcc", cc, env)
+    if os.name == "nt":
+        env = msvc_env()
+        cl = shutil.which("cl.exe", path=env.get("PATH") or env.get("Path"))
+        if not cl:
+            sys.exit("MSVC found but cl.exe is not on its PATH")
+        return ("msvc", cl, env)
+    sys.exit("no C compiler found (set CC, or install gcc/clang/MSVC)")
+
+
+def compile_exe(exe, sources, defines=(), includes=(), icon=False):
+    kind, cc, env = toolchain()
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    incs = [os.path.join(RT, "src")] + list(includes)
+    if kind == "msvc":
+        objdir = exe + ".obj.d"
+        os.makedirs(objdir, exist_ok=True)
+        cmd = [cc, "/nologo", "/std:c11", "/W4", "/WX", "/wd4996", "/O2", "/Fe:" + exe, "/Fo" + objdir + "\\"]
+        cmd += ["/D" + d for d in defines] + ["/I" + i for i in incs] + list(sources) + ["ws2_32.lib"]
+        res = os.path.join(ROOT, "assets", "icon", "crepe.res")
+        if icon and os.path.isfile(res):  # the crepe icon (tools/make_icons.py); cl hands a .res to the linker
+            cmd.append(res)
+    else:
+        cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-o", exe]
+        if COVERAGE:
+            # clang only; CREPE_SIM_COVERAGE makes crepe-sim dump its profile while
+            # running, because the tests stop it with a kill (no atexit)
+            cmd += ["-O0", "-g", "-fprofile-instr-generate", "-fcoverage-mapping", "-DCREPE_SIM_COVERAGE"]
+            if os.name == "nt":
+                cmd += ["-D_CRT_SECURE_NO_WARNINGS"]
+        else:
+            cmd += ["-O2"]
+        cmd += ["-D" + d for d in defines] + ["-I" + i for i in incs] + list(sources)
+        if os.name == "nt":
+            cmd.append("-lws2_32")
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        sys.stdout.write(r.stdout + r.stderr)
+        sys.exit("compile failed: " + exe)
+    return exe
+
+
+def exe_name(name):
+    return os.path.join(OUT, name + (".exe" if os.name == "nt" else ""))
+
+
+def cmd_test():
+    t = os.path.join(ROOT, "tests", "c")
+    common = RT_SRC + [os.path.join(t, "test_port.c")]
+    builds = [
+        ("test_runtime_full", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST"]),
+        ("test_runtime_avrlike", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0"]),
+        ("test_runtime_nomem", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_MEM=0", "CREPE_FRAME_MAX=200"]),
+        # largest FRAME_MAX whose raw frame (FRAME_MAX + 4) still fits crepe_len_t = uint8_t
+        ("test_runtime_len8max", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=251"]),
+        ("test_vectors", [os.path.join(t, "test_vectors.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST"]),
+    ]
+    failed = 0
+    for name, extra, defs in builds:
+        exe = compile_exe(exe_name(name), common + extra, defs)
+        args = [exe] + ([os.path.join(ROOT, "tests", "vectors")] if name == "test_vectors" else [])
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace")
+        print("== %s (exit %d)\n%s" % (name, r.returncode, (r.stdout + r.stderr).rstrip()))
+        failed += r.returncode != 0
+    if failed:
+        sys.exit("%d C test program(s) failed" % failed)
+    print("all C tests passed")
+
+
+def cmd_sim(project, out):
+    srcs = sorted(glob.glob(os.path.join(project, "src", "*.c")))
+    if not any(s.endswith("rpc_table.c") for s in srcs):
+        sys.exit("no src/rpc_table.c in %s (run `crepe bind` first)" % project)
+    srcs += RT_SRC + [os.path.join(RT, "ports", "host", "crepe_port_host.c")]
+    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST"],
+                      [os.path.join(RT, "ports", "host"), os.path.join(project, "src")], icon=True)
+    print(exe)
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] not in ("test", "sim"):
+        sys.exit(__doc__)
+    if a[0] == "test":
+        cmd_test()
+    else:
+        if len(a) < 2:
+            sys.exit(__doc__)
+        out = a[a.index("-o") + 1] if "-o" in a else None
+        cmd_sim(os.path.abspath(a[1]), out)
+
+
+if __name__ == "__main__":
+    main()

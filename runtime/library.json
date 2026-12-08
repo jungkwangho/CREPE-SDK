@@ -1,0 +1,46 @@
+{
+  "name": "crepe-runtime",
+  "version": "0.0.1",
+  "description": "CREPE firmware runtime: call your board's C functions from a shell on the PC (the CREPE extension for VS Code)",
+  "keywords": [
+    "rpc",
+    "repl",
+    "shell",
+    "debug",
+    "cobs"
+  ],
+  "authors": [
+    {
+      "name": "JungKwangHo",
+      "maintainer": true
+    }
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/jungkwangho/CREPE-SDK",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jungkwangho/CREPE-SDK.git"
+  },
+  "headers": "crepe.h",
+  "frameworks": [
+    "arduino",
+    "stm32cube"
+  ],
+  "platforms": [
+    "atmelavr",
+    "atmelmegaavr",
+    "ststm32",
+    "raspberrypi",
+    "espressif32"
+  ],
+  "build": {
+    "srcDir": ".",
+    "includeDir": "src",
+    "srcFilter": [
+      "+<src/*.c>",
+      "+<ports/arduino/*.cpp>",
+      "+<ports/stm32/*.c>"
+    ],
+    "libArchive": false
+  }
+}
