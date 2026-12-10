@@ -9,6 +9,16 @@
  */
 #if defined(CREPE_PORT_HOST) && !defined(CREPE_HOST_NO_MAIN)
 
+/* -std=c11 hides POSIX on glibc (clock_gettime, nanosleep): ask for it
+ * before any header.  macOS hides the BSD types its socket headers need
+ * under _POSIX_C_SOURCE unless _DARWIN_C_SOURCE is set too. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,7 +141,11 @@ void crepe_port_flush(void)
 #ifdef _WIN32
         if (WSAGetLastError() == WSAEWOULDBLOCK) { Sleep(1); continue; }
 #else
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { usleep(1000); continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            struct timespec ms = {0, 1000000L}; /* usleep is not POSIX 2008 */
+            nanosleep(&ms, NULL);
+            continue;
+        }
 #endif
         drop_client();
         break;

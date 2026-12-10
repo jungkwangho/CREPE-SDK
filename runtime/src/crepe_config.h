@@ -13,7 +13,13 @@
 #define CREPE_ENABLED 1
 #endif
 
-/* ---- port selection ---------------------------------------------------- */
+/* ---- port selection ----------------------------------------------------
+ * CREPE_PORT_* names the chip family: frame size, RAM window, interrupt
+ * masking.  The four port hooks (crepe.h) come from ports/ for the Arduino
+ * and STM32Cube frameworks; with any other framework, or none, the project's
+ * own crepe_port.c supplies them (templates/crepe_port.c).  A chip not listed
+ * here is CREPE_PORT_GENERIC: 32-bit defaults, and %peek/%poke only when the
+ * build defines CREPE_RAM_START and CREPE_RAM_END. */
 #if defined(CREPE_PORT_HOST)
 /* host build (unit tests, crepe-sim) */
 #elif defined(__AVR__)
@@ -21,12 +27,16 @@
 #elif defined(ARDUINO_ARCH_STM32)
 /* STM32 Arduino core (STM32duino), e.g. Blue Pill: uses ports/arduino */
 #define CREPE_PORT_STM32DUINO 1
-#elif defined(STM32F4) || defined(STM32F4xx) || defined(STM32F401xE) || defined(STM32F1)
+#elif defined(USE_HAL_DRIVER) && (defined(STM32F4) || defined(STM32F4xx) || defined(STM32F401xE) || defined(STM32F1))
+/* STM32Cube (its HAL); a bare STM32 project without it is GENERIC: PlatformIO
+ * defines the chip macros there too */
 #define CREPE_PORT_STM32 1
 #elif defined(ARDUINO_ARCH_RP2040) || defined(PICO_RP2040)
 #define CREPE_PORT_RP2040 1
 #elif defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
 #define CREPE_PORT_ESP32 1 /* ESP32-C3 (RISC-V), ESP32-S3 (Xtensa) */
+#else
+#define CREPE_PORT_GENERIC 1
 #endif
 #if defined(CREPE_PORT_STM32) || defined(CREPE_PORT_STM32DUINO) || defined(CREPE_PORT_RP2040)
 #define CREPE_CORTEX_M 1 /* PRIMASK interrupt masking, plain ROM tables */
@@ -34,8 +44,16 @@
 
 /* ---- frame size --------------------------------------------------------- */
 #ifndef CREPE_FRAME_MAX
-#if defined(CREPE_PORT_AVR)
+#if defined(CREPE_PORT_AVR) && (defined(__AVR_ATmega32U4__) || defined(__AVR_ATmega16U4__) || \
+                                defined(__AVR_AT90USB1286__) || defined(__AVR_AT90USB646__))
+/* native USB (Pro Micro, Leonardo): USB CDC takes whole packets */
 #define CREPE_FRAME_MAX 64
+#elif defined(CREPE_PORT_AVR)
+/* a USB-serial chip (Uno, Nano, Mega): the core's receive ring is 64 B, 63
+ * usable, and the largest frame on the wire is FRAME_MAX + 7.  56 fits a
+ * whole request while loop() is in delay(); 64 lost the end of requests
+ * over 63 B, and the PC's resends mostly met the delay() again. */
+#define CREPE_FRAME_MAX 56
 #else
 #define CREPE_FRAME_MAX 255
 #endif
@@ -69,7 +87,11 @@ typedef uint16_t crepe_len_t;
 #endif
 
 #ifndef CREPE_MEM
+#if defined(CREPE_PORT_GENERIC) && !defined(CREPE_RAM_END)
+#define CREPE_MEM 0 /* the RAM of an unknown chip is not known */
+#else
 #define CREPE_MEM 1
+#endif
 #endif
 
 #ifndef CREPE_I64
@@ -188,6 +210,20 @@ static inline uint32_t crepe_irq_save_(void) { uint32_t s; __asm__ __volatile__(
 #define CREPE_IRQ_SAVE(s) do { (s) = crepe_irq_save_(); } while (0)
 #define CREPE_IRQ_RESTORE(s) do { __asm__ __volatile__("msr primask, %0" :: "r"(s) : "memory"); } while (0)
 typedef uint32_t crepe_irq_t;
+
+#elif defined(CREPE_PORT_GENERIC)
+/* -D CREPE_RAM_START=0x20000000 -D CREPE_RAM_END=0x20010000 turns on
+ * %peek/%poke.  Copies of 4 bytes or less are not made atomic here. */
+#ifndef CREPE_RAM_START
+#define CREPE_RAM_START 0u
+#endif
+#ifndef CREPE_RAM_END
+#define CREPE_RAM_END 0u
+#endif
+#define CREPE_ADDR_TO_PTR(a) ((uint8_t *)(uintptr_t)(a))
+#define CREPE_IRQ_SAVE(s) ((s) = 0)
+#define CREPE_IRQ_RESTORE(s) ((void)(s))
+typedef uint8_t crepe_irq_t;
 
 #else /* host: a virtual RAM window at a fixed fake address */
 #ifndef CREPE_HOST_RAM_SIZE

@@ -15,24 +15,15 @@
       "maintainer": true
     }
   ],
-  "license": "MIT",
+  "license": "MPL-2.0",
   "homepage": "https://github.com/jungkwangho/CREPE-SDK",
   "repository": {
     "type": "git",
     "url": "https://github.com/jungkwangho/CREPE-SDK.git"
   },
   "headers": "crepe.h",
-  "frameworks": [
-    "arduino",
-    "stm32cube"
-  ],
-  "platforms": [
-    "atmelavr",
-    "atmelmegaavr",
-    "ststm32",
-    "raspberrypi",
-    "espressif32"
-  ],
+  "frameworks": "*",
+  "platforms": "*",
   "build": {
     "srcDir": ".",
     "includeDir": "src",

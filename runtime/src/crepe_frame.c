@@ -84,7 +84,15 @@ uint8_t crepe_frame_feed(uint8_t b)
         if (n < 5)                   /* empty segment or line noise */
             return 0;
         len = crepe_buf[0];
-        if (len == 0 || len > CREPE_FRAME_MAX || n != (crepe_len_t)(len + 4)) {
+        /* a uint8_t LEN cannot exceed 255: the check only for smaller frames
+         * (gcc -Wtype-limits: "comparison is always false") */
+#if CREPE_FRAME_MAX < 255
+        if (len > CREPE_FRAME_MAX) {
+            send_err0(CREPE_E_FRAME);
+            return 0;
+        }
+#endif
+        if (len == 0 || n != (crepe_len_t)(len + 4)) {
             send_err0(CREPE_E_FRAME);
             return 0;
         }

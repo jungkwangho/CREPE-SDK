@@ -33,10 +33,6 @@
 #if CREPE_ENABLED
 extern "C" {
 
-#if defined(ARDUINO_ARCH_ESP32)
-portMUX_TYPE crepe_mux = portMUX_INITIALIZER_UNLOCKED; /* CREPE_IRQ_SAVE */
-#endif
-
 int16_t crepe_port_getc(void) { return (int16_t)Serial.read(); }
 void crepe_port_putc(uint8_t b) { Serial.write(b); }
 #if defined(ARDUINO_ARCH_RP2040) || (defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT) || defined(USBCON)

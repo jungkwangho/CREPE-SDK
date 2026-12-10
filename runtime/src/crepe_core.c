@@ -9,6 +9,10 @@
 
 const uint32_t crepe_build_id RPC_ROM = CREPE_BUILD_ID;
 
+#if defined(CREPE_PORT_ESP32)
+portMUX_TYPE crepe_mux = portMUX_INITIALIZER_UNLOCKED; /* CREPE_IRQ_SAVE (crepe_config.h) */
+#endif
+
 static uint8_t last_seq; /* SEQ of the last CALL that was executed, 0 = none */
 
 /* Requests whose retransmission must not run twice (docs/protocol.md 3).

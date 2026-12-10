@@ -3,9 +3,15 @@
 #                   post:<path>/gen_rpc.py
 # Runs `crepe bind` so that a plain `pio run` regenerates src/rpc_table.c and
 # rpc_manifest.json.  The binder target follows the PlatformIO platform.
-# crepe is looked up in $CREPE_BIN, then PATH, then core/target/{release,debug}
-# of any parent directory of the project (the repository layout), then the
-# CREPE extension installed in VS Code (or an editor built on it).  The
+# crepe is looked up in $CREPE_BIN, then .pio/crepe-bin.txt (written by the
+# CREPE extension, so the PlatformIO IDE's own builds find the same crepe),
+# then PATH, then core/target/{release,debug} of any parent directory of the
+# project (the repository layout), then the CREPE extension installed in VS
+# Code (or an editor built on it).
+#
+# The PlatformIO IDE's IntelliSense run (target __idedata, after each change
+# of platformio.ini) builds nothing: no binding then, and no error without
+# crepe (user test: "crepe not found" in "PlatformIO: Project Configuration").  The
 # extension copies this script into lib/crepe-runtime/ of a project (the SDK,
 # tools/export_sdk.py).
 #
@@ -24,19 +30,60 @@ import shutil
 import subprocess
 import sys
 
+from SCons.Script import COMMAND_LINE_TARGETS  # noqa: E402
+
 Import("env")  # noqa: F821  (provided by PlatformIO/SCons)
 
+# nothing is built: IntelliSense, or an upload of the firmware already built
+# (`-t nobuild`, the extension's F5 when no source changed)
+IDE_ONLY = any(t in ("__idedata", "idedata", "nobuild") for t in COMMAND_LINE_TARGETS)
+
 project = env.subst("$PROJECT_DIR")  # noqa: F821
-TARGETS = {"atmelavr": "avr", "atmelmegaavr": "avr", "ststm32": "arm", "raspberrypi": "arm", "espressif32": "esp32"}
+TARGETS = {
+    "atmelavr": "avr",
+    "atmelmegaavr": "avr",
+    "ststm32": "arm",
+    "raspberrypi": "arm",
+    "espressif32": "esp32",
+    # Cortex-M only platforms (32-bit ARM EABI, as ststm32)
+    "nordicnrf51": "arm",
+    "nordicnrf52": "arm",
+    "atmelsam": "arm",
+    "siliconlabsefm32": "arm",
+    "nxplpc": "arm",
+    "freescalekinetis": "arm",
+    "renesas-ra": "arm",
+}
+BIND_TARGETS = ("avr", "arm", "esp32", "host")
 platform = env.subst("$PIOPLATFORM")  # noqa: F821
-if platform not in TARGETS:
-    # a wrong guess would bind with the wrong int size and only fail later
-    sys.stderr.write(f"crepe: PlatformIO platform '{platform}' is not supported (known: {', '.join(TARGETS)})\n")
+# any other platform (CREPE_PORT_GENERIC, review #5 M5): the ABI to bind
+# for comes from platformio.ini, e.g. custom_crepe_target = arm
+chosen = (env.GetProjectOption("custom_crepe_target", "") or "").strip()  # noqa: F821
+if chosen and chosen not in BIND_TARGETS and not IDE_ONLY:
+    sys.stderr.write(f"crepe: custom_crepe_target = {chosen}: use one of {', '.join(BIND_TARGETS)}\n")
     env.Exit(1)  # noqa: F821
-target = TARGETS[platform]
+target = chosen or TARGETS.get(platform)
+if not target and not IDE_ONLY:
+    # a wrong guess would bind with the wrong int size and only fail later
+    sys.stderr.write(
+        f"crepe: PlatformIO platform '{platform}' is not known (known: {', '.join(TARGETS)}). "
+        f"Say which ABI to bind for in platformio.ini: custom_crepe_target = arm (32-bit ARM), "
+        f"avr (8-bit AVR), esp32 (Xtensa, RISC-V) or host\n"
+    )
+    env.Exit(1)  # noqa: F821
 exe = "crepe.exe" if os.name == "nt" else "crepe"
 
-cands = [os.environ.get("CREPE_BIN"), shutil.which("crepe")]
+
+def hinted():
+    # the crepe the extension last built this project with
+    try:
+        with open(os.path.join(project, ".pio", "crepe-bin.txt"), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+cands = [os.environ.get("CREPE_BIN"), hinted(), shutil.which("crepe")]
 d = os.path.abspath(project)
 while True:
     # release and debug both built: the newer one (an old build may not
@@ -54,7 +101,7 @@ for editor in (".vscode", ".vscode-insiders", ".vscode-server", ".cursor", ".win
     exts += glob.glob(os.path.join(home, editor, "extensions", "jungkwangho.crepe-*", "bin", exe))
 cands += sorted(exts, key=os.path.getmtime, reverse=True)
 crepe = next((c for c in cands if c and os.path.isfile(c)), None)
-if not crepe:
+if not crepe and not IDE_ONLY:
     sys.stderr.write("gen_rpc.py: crepe not found: install the CREPE extension for VS Code, or set CREPE_BIN to the crepe program\n")
     env.Exit(1)  # noqa: F821
 
@@ -68,6 +115,32 @@ def bind(extra, quiet):
         sys.stderr.write(r.stderr)
     if r.returncode != 0:
         env.Exit(1)  # noqa: F821
+
+
+GENERATED = ("rpc_table.c", "rpc_table_cpp.cpp")
+
+
+def generated():
+    src = os.path.join(project, "src")
+    return {n for n in GENERATED if os.path.isfile(os.path.join(src, n))}
+
+
+def refresh_checksum():
+    # PlatformIO empties .pio/build at the next run (an upload with
+    # `-t nobuild` included) when the project's file list differs from the
+    # one in project.checksum, taken before this script ran: a file bind
+    # created or removed is part of this build, so record it (user test:
+    # F5 without changes found no firmware.bin)
+    try:
+        from platformio.project.helpers import compute_project_checksum
+
+        config = env.GetProjectConfig()  # noqa: F821
+        f = os.path.join(config.get("platformio", "build_dir"), "project.checksum")
+        if os.path.isfile(f):
+            with open(f, "w", encoding="utf8") as fp:
+                fp.write(compute_project_checksum(config))
+    except Exception as e:  # an older or newer PlatformIO: one full rebuild then
+        sys.stderr.write("crepe: project.checksum not updated (%s)\n" % e)
 
 
 def headers():
@@ -121,10 +194,15 @@ def post_listed():
     return any(s.strip().startswith("post:") and s.strip().endswith("gen_rpc.py") for s in scripts)
 
 
-if "CREPE_PRE_DONE" not in env:  # noqa: F821
+if IDE_ONLY:
+    pass  # IntelliSense only: nothing is built
+elif "CREPE_PRE_DONE" not in env:  # noqa: F821
     # pre: quiet when the post run follows and reports
     env["CREPE_PRE_DONE"] = True  # noqa: F821
+    had = generated()
     bind([], quiet=post_listed())
+    if generated() != had:
+        refresh_checksum()
 elif not any(True for _ in headers()):
     bind([], quiet=False)  # no header to take macro values from
 else:

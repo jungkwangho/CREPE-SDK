@@ -49,11 +49,13 @@ The extension carries a copy of this SDK that matches its own `crepe` program.
 
 The runtime and the `crepe` program speak one protocol: use the runtime of the same release as your extension.
 
-Supported PlatformIO platforms: `atmelavr`, `atmelmegaavr`, `ststm32` (Arduino and STM32Cube), `raspberrypi`, `espressif32`.
+Ready-made ports: the Arduino framework (`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`) and STM32Cube (Nucleo-F401RE).
+
+**Any other framework, or none** (ESP-IDF, Zephyr, pico-sdk, bare metal): copy `runtime/templates/crepe_port.c` to your `src/` and fill in its four functions with your serial code: receive a byte, send a byte, end of frame, a microsecond counter. Then call `crepe_init()` once and `crepe_poll()` often. The template explains the rest and has an ESP-IDF example.
 
 ## License
 
-MIT (see `LICENSE`). The runtime is compiled into your firmware; ship it freely. The VS Code extension and the `crepe` program are free to use under their own license.
+Mozilla Public License 2.0 (see `LICENSE`). The runtime is compiled into your firmware: you may ship that firmware under any license, closed source included. If you change the SDK's own files and distribute them (in source or inside firmware), make those changed files available under MPL-2.0. The VS Code extension and the `crepe` program are GPL-3.0.
 
 ---
 
@@ -92,6 +94,10 @@ CREPE 확장을 설치하고 명령 팔레트에서:
 
 런타임과 `crepe`는 같은 프로토콜을 쓰므로, 확장과 같은 릴리스의 런타임을 쓰십시오.
 
+미리 만든 포트: Arduino 프레임워크(`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`)와 STM32Cube(Nucleo-F401RE).
+
+**그 밖의 프레임워크나 프레임워크 없음**(ESP-IDF, Zephyr, pico-sdk, 베어메탈): `runtime/templates/crepe_port.c`를 `src/`에 복사하고 네 함수를 보드의 시리얼 코드로 채웁니다(바이트 받기, 바이트 보내기, 프레임 끝, 마이크로초 카운터). 그다음 `crepe_init()`을 한 번, `crepe_poll()`을 자주 부릅니다. 나머지 설명과 ESP-IDF 예가 틀 안에 있습니다.
+
 ### 라이선스
 
-MIT(`LICENSE`). 런타임은 펌웨어에 들어가므로 자유롭게 배포해도 됩니다. VS Code 확장과 `crepe` 프로그램은 각자의 라이선스로 무료로 쓸 수 있습니다.
+Mozilla Public License 2.0(`LICENSE`). 런타임은 펌웨어에 함께 컴파일되며, 그 펌웨어는 비공개를 포함해 어떤 라이선스로든 배포할 수 있습니다. SDK 파일 자체를 고쳐 배포하면(소스로든 펌웨어 안에든) 고친 파일을 MPL-2.0으로 공개해야 합니다. VS Code 확장과 `crepe` 프로그램은 GPL-3.0입니다.
