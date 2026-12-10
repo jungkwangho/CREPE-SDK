@@ -55,7 +55,7 @@ Ready-made ports: the Arduino framework (`atmelavr`, `atmelmegaavr`, `ststm32`, 
 
 ## License
 
-Mozilla Public License 2.0 (see `LICENSE`). The runtime is compiled into your firmware: you may ship that firmware under any license, closed source included. If you change the SDK's own files and distribute them (in source or inside firmware), make those changed files available under MPL-2.0. The VS Code extension and the `crepe` program are GPL-3.0.
+Mozilla Public License 2.0 (see `LICENSE`). The runtime is compiled into your firmware: you may ship that firmware under any license, closed source included. If you change the SDK's own files and distribute them (in source or inside firmware), make those changed files available under MPL-2.0. The VS Code extension and the `crepe` program are free to use under their own license.
 
 ---
 
@@ -100,4 +100,4 @@ CREPE 확장을 설치하고 명령 팔레트에서:
 
 ### 라이선스
 
-Mozilla Public License 2.0(`LICENSE`). 런타임은 펌웨어에 함께 컴파일되며, 그 펌웨어는 비공개를 포함해 어떤 라이선스로든 배포할 수 있습니다. SDK 파일 자체를 고쳐 배포하면(소스로든 펌웨어 안에든) 고친 파일을 MPL-2.0으로 공개해야 합니다. VS Code 확장과 `crepe` 프로그램은 GPL-3.0입니다.
+Mozilla Public License 2.0(`LICENSE`). 런타임은 펌웨어에 함께 컴파일되며, 그 펌웨어는 비공개를 포함해 어떤 라이선스로든 배포할 수 있습니다. SDK 파일 자체를 고쳐 배포하면(소스로든 펌웨어 안에든) 고친 파일을 MPL-2.0으로 공개해야 합니다. VS Code 확장과 `crepe` 프로그램은 각자의 라이선스로 무료로 쓸 수 있습니다.
