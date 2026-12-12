@@ -43,7 +43,8 @@ void crepe_poll(void);
 #if CREPE_LOG
 /* Send user text as a LOG frame (truncated to the frame size).  Safe while a
  * request is being received or a call runs (crepe_buf is not touched); not
- * from an interrupt or another task while crepe_poll() may be sending. */
+ * from an interrupt.  From another task than crepe_poll()'s only where the
+ * port locks whole frames (CREPE_TX_LOCK, crepe_config.h: ESP-IDF does). */
 void crepe_log(const char *text, uint16_t len);
 #else
 static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
@@ -52,6 +53,18 @@ static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
 #if defined(ARDUINO)
 /* Arduino: Serial.begin(baud) + crepe_init(). Call crepe_poll() in loop(). */
 void crepe_begin(uint32_t baud);
+#elif defined(__ZEPHYR__) && defined(CONFIG_CREPE)
+/* Zephyr (ports/zephyr): open the link + crepe_init(); then call
+ * crepe_poll() often.  crepe_start(): the same, and a thread of its own
+ * runs crepe_poll(). */
+void crepe_begin(uint32_t baud);
+void crepe_start(uint32_t baud);
+#elif defined(ESP_PLATFORM)
+/* ESP-IDF (ports/espidf): open the link + crepe_init(); then call
+ * crepe_poll() often.  crepe_start(): the same, and a FreeRTOS task of its
+ * own runs crepe_poll(). */
+void crepe_begin(uint32_t baud);
+void crepe_start(uint32_t baud);
 #endif
 /* Runtime-owned main() ports (STM32Cube): optional user hooks. */
 void user_setup(void);
@@ -78,12 +91,19 @@ void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq
 uint16_t crepe_crc16(const uint8_t *p, crepe_len_t n);
 /* Run the frame currently in crepe_buf. */
 void crepe_dispatch(void);
+#if CREPE_USB_RESET
+/* Set by the port once its reset interrupt runs (before crepe_init): HELLO
+ * says USB_RESET only then, so a sketch that brings its own port and calls
+ * crepe_init() alone does not promise a reset nobody performs (review #10 L4). */
+extern uint8_t crepe_usb_reset_on;
+#endif
 
 #else /* release build: everything disappears */
 static inline void crepe_init(void) {}
 static inline void crepe_poll(void) {}
 static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
 static inline void crepe_begin(uint32_t baud) { (void)baud; }
+static inline void crepe_start(uint32_t baud) { (void)baud; }
 #endif
 
 #ifdef __cplusplus

@@ -1,0 +1,14 @@
+/* Raspberry Pi Pico and boards like it (RP2040-Zero: build with -b rpi_pico):
+ * the link is USB CDC ACM on the chip's own USB port; the console stays on
+ * UART0 (GPIO0/1). */
+/ {
+	chosen {
+		crepe,uart = &cdc_acm_uart0;
+	};
+};
+
+&zephyr_udc0 {
+	cdc_acm_uart0: cdc_acm_uart0 {
+		compatible = "zephyr,cdc-acm-uart";
+	};
+};

@@ -17,6 +17,16 @@ static uint8_t rx_left;      /* bytes left in the current COBS block */
 static uint8_t rx_code;      /* code byte of the current block (0xFF = no zero follows) */
 static uint8_t rx_over;      /* segment longer than the buffer */
 
+#ifdef CREPE_TX_LOCK
+void CREPE_TX_LOCK(void);
+void CREPE_TX_UNLOCK(void);
+#define TX_LOCK() CREPE_TX_LOCK()
+#define TX_UNLOCK() CREPE_TX_UNLOCK()
+#else
+#define TX_LOCK() ((void)0)
+#define TX_UNLOCK() ((void)0)
+#endif
+
 static uint16_t crc_update(uint16_t crc, const uint8_t *p, crepe_len_t n)
 {
     while (n--) {
@@ -115,6 +125,7 @@ static void tx_block(const uint8_t *p, crepe_len_t run)
 void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
 {
     crepe_len_t i, start = 0;
+    TX_LOCK();
     crepe_port_putc(0);
     for (i = 0; i < n; i++) {
         if (raw[i] == 0) {                       /* zero ends a block */
@@ -128,6 +139,7 @@ void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
     tx_block(raw + start, (crepe_len_t)(n - start)); /* final block, maybe empty */
     crepe_port_putc(0);
     crepe_port_flush();
+    TX_UNLOCK();
 }
 
 #if CREPE_LOG
@@ -169,6 +181,7 @@ void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq
     s.p[0] = hdr; s.n[0] = 3;
     s.p[1] = payload; s.n[1] = plen;
     s.p[2] = crc2; s.n[2] = 2;
+    TX_LOCK();
     crepe_port_putc(0);
     for (i = 0; i < n; i++) {
         if (piece_at(&s, i) == 0) {
@@ -182,6 +195,7 @@ void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq
     tx_piece_block(&s, start, (crepe_len_t)(n - start));
     crepe_port_putc(0);
     crepe_port_flush();
+    TX_UNLOCK();
 }
 #endif
 

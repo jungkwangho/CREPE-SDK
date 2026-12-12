@@ -4,8 +4,17 @@
  * MEM_READ/WRITE address a virtual RAM window (crepe_host_ram) announced in
  * HELLO as 0x20000000.. (docs/protocol.md 1).
  *
- *   crepe-sim [--port N]     N = 0 picks a free port; the chosen port is
- *                            printed as "crepe-sim listening on 127.0.0.1:N"
+ *   crepe-sim [--port N] [--parent PID]
+ *                            N = 0 picks a free port; the chosen port is
+ *                            printed as "crepe-sim listening on 127.0.0.1:N".
+ *                            --parent: exit once process PID has gone (the
+ *                            editor that started it crashed or was killed
+ *                            and never stopped it), even while a called
+ *                            function runs forever.
+ *
+ * POSIX builds link with -pthread (the --parent watcher is a thread; glibc
+ * before 2.34 needs it): tools/build_host.py adds it, a build of your own
+ * must too.
  */
 #if defined(CREPE_PORT_HOST) && !defined(CREPE_HOST_NO_MAIN)
 
@@ -42,6 +51,8 @@ typedef SOCKET sock_t;
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
+#include <pthread.h>
+#include <signal.h>
 typedef int sock_t;
 #define BAD_SOCK (-1)
 #define closesock close
@@ -176,6 +187,56 @@ void crepe_host_print(const char *s)
     crepe_port_flush();
 }
 
+/* ---- --parent: end with the editor -------------------------------------
+ * A thread of its own, not a signal: a signal would cut short the sleeps of
+ * the user's functions and take SIGALRM from them (review #7 H2, M1). */
+#ifdef _WIN32
+static DWORD WINAPI watch_parent(LPVOID h)
+{
+    WaitForSingleObject((HANDLE)h, INFINITE);
+    ExitProcess(0); /* does not return */
+}
+
+static void exit_with_parent(long pid)
+{
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) {
+        DWORD e = GetLastError();
+        if (e == ERROR_INVALID_PARAMETER)
+            exit(0); /* gone already */
+        fprintf(stderr, "crepe-sim: cannot watch process %ld (error %lu)\n", pid, (unsigned long)e);
+        exit(2);
+    }
+    CloseHandle(CreateThread(NULL, 0, watch_parent, h, 0, NULL));
+}
+#else
+static pid_t parent_pid;
+static int parent_is_ours; /* started by it: getppid() tells, pid reuse aside */
+
+static void *watch_parent(void *arg)
+{
+    struct timespec s = {1, 0};
+    (void)arg;
+    for (;;) {
+        nanosleep(&s, NULL);
+        if (parent_is_ours ? getppid() != parent_pid : (kill(parent_pid, 0) != 0 && errno == ESRCH))
+            _exit(0);
+    }
+    return NULL;
+}
+
+static void exit_with_parent(long pid)
+{
+    pthread_t t;
+    parent_pid = (pid_t)pid;
+    parent_is_ours = getppid() == parent_pid;
+    if (!parent_is_ours && kill(parent_pid, 0) != 0 && errno == ESRCH)
+        exit(0); /* gone already */
+    if (pthread_create(&t, NULL, watch_parent, NULL) == 0)
+        pthread_detach(t);
+}
+#endif
+
 static void wait_io(void)
 {
     fd_set rd;
@@ -194,8 +255,18 @@ int main(int argc, char **argv)
     socklen_t alen = sizeof a;
     int port = 5555, i, one = 1;
 
-    for (i = 1; i + 1 < argc; i++)
-        if (!strcmp(argv[i], "--port")) port = atoi(argv[++i]);
+    for (i = 1; i + 1 < argc; i++) {
+        if (!strcmp(argv[i], "--port"))
+            port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--parent")) {
+            long pid = atol(argv[++i]);
+            if (pid <= 0) { /* kill(0, 0) is the process group: never gone */
+                fprintf(stderr, "crepe-sim: --parent needs a process id, not '%s'\n", argv[i]);
+                return 2;
+            }
+            exit_with_parent(pid);
+        }
+    }
 
 #ifdef _WIN32
     {

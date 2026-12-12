@@ -1,0 +1,8 @@
+# ESP-IDF component manifest (runtime/CMakeLists.txt): the component
+# registry reads it when the runtime is published there (left to the user).
+version: "0.0.1"
+description: "CREPE firmware runtime: call your board's C functions from a shell on the PC (the CREPE extension for VS Code)"
+url: "https://github.com/jungkwangho/CREPE-SDK"
+license: "MPL-2.0"
+dependencies:
+  idf: ">=5.3"

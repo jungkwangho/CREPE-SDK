@@ -4,3 +4,8 @@ __pycache__/
 /examples/*/src/rpc_table.c
 /examples/*/src/rpc_table_cpp.cpp
 /examples/*/rpc_manifest.json
+/examples/*/sdkconfig.*
+!/examples/*/sdkconfig.defaults
+/examples/*/main/rpc_table.c
+/examples/*/main/rpc_table_cpp.cpp
+/examples/*/sdkconfig

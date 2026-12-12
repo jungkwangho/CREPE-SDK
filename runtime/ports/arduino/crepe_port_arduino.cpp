@@ -7,6 +7,7 @@
  *   AVR:    Serial = HardwareSerial (UART, 64 B RX buffer), baud matters;
  *           ATmega32U4 (Pro Micro, Leonardo): Serial = USB CDC, which only
  *           sends while the host holds DTR, and opening does not reset.
+ *           The PC resets it like an RP2040 (CREPE_USB_RESET, below).
  *   RP2040: Serial = USB CDC; baud is ignored, opening the port does not reset
  *           the board, so the boot HELLO is usually sent before the PC listens
  *           (the shell then asks with HELLO itself).  The PC resets it by
@@ -44,7 +45,53 @@ void crepe_port_flush(void) {}
 #endif
 uint32_t crepe_micros(void) { return micros(); }
 
-#if CREPE_USB_RESET
+#if CREPE_USB_RESET && defined(__AVR__)
+/* ATmega32U4: the core answers the PC's SET_LINE_CODING in its USB
+ * interrupt, so Serial.baud() changes even while a called function never
+ * returns.  Timer0 (which also runs millis()) matches compare B once per
+ * overflow, about every 1 ms; this interrupt sees the reset baud and reboots
+ * through the watchdog.  The bootloader (Caterina) starts the sketch again
+ * at once after a watchdog reset: it stays only for the 1200 baud touch,
+ * whose key the core leaves in RAM.
+ * The baud must hold for CREPE_RESET_TICKS samples: a single stale line
+ * coding (a host that replays the last settings when the port is opened
+ * again) does not reboot the board in a loop (review #10 M1).  The PC keeps
+ * 1800 set until the board leaves the bus, and the board keeps it until it
+ * reboots. */
+#include <avr/interrupt.h>
+#include <avr/wdt.h>
+
+#define CREPE_RESET_TICKS 64 /* about 65 ms */
+
+ISR(TIMER0_COMPB_vect)
+{
+    static uint8_t held;
+    if (Serial.baud() != (int32_t)CREPE_RESET_BAUD) {
+        held = 0;
+    } else if (++held >= CREPE_RESET_TICKS) {
+        wdt_enable(WDTO_15MS);
+        for (;;) {
+        }
+    }
+}
+
+/* After a watchdog reset WDRF keeps the watchdog on (15 ms) until it is
+ * cleared.  Caterina clears it; a board without a bootloader (written with
+ * a programmer) would reset over and over, so the sketch clears it too,
+ * before main() (review #10 L1). */
+static void crepe_wdt_off(void) __attribute__((naked, used, section(".init3")));
+static void crepe_wdt_off(void)
+{
+    MCUSR &= (uint8_t)~_BV(WDRF);
+    wdt_disable();
+}
+
+static void crepe_usb_reset_start(void)
+{
+    TIMSK0 |= _BV(OCIE0B);
+    crepe_usb_reset_on = 1;
+}
+#elif CREPE_USB_RESET
 /* The core runs TinyUSB from a timer interrupt, so the PC's SET_LINE_CODING
  * is taken in even while a called function never returns; this timer, also
  * an interrupt, sees it and reboots into the sketch (not the bootloader). */
@@ -54,27 +101,37 @@ uint32_t crepe_micros(void) { return micros(); }
 
 static repeating_timer_t crepe_reset_timer;
 
+/* held for three checks (40-60 ms), as on the ATmega32U4 above (review #10 M1) */
 static bool crepe_reset_check(repeating_timer_t *t)
 {
+    static uint8_t held;
     cdc_line_coding_t lc;
     (void)t;
     tud_cdc_get_line_coding(&lc);
-    if (lc.bit_rate == CREPE_RESET_BAUD) {
+    if (lc.bit_rate != CREPE_RESET_BAUD) {
+        held = 0;
+    } else if (++held >= 3) {
         watchdog_reboot(0, 0, 1);
         for (;;) {
         }
     }
     return true;
 }
+
+static void crepe_usb_reset_start(void)
+{
+    add_repeating_timer_ms(20, crepe_reset_check, NULL, &crepe_reset_timer);
+    crepe_usb_reset_on = 1;
+}
 #endif
 
 void crepe_begin(uint32_t baud)
 {
     Serial.begin(baud);
-    crepe_init();
 #if CREPE_USB_RESET
-    add_repeating_timer_ms(20, crepe_reset_check, NULL, &crepe_reset_timer);
+    crepe_usb_reset_start(); /* before the boot HELLO, which says so */
 #endif
+    crepe_init();
 }
 
 } /* extern "C" */

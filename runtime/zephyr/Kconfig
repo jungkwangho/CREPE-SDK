@@ -1,0 +1,35 @@
+# CREPE: call this program's functions from the PC (crepe shell, VS Code)
+
+config CREPE
+	bool "CREPE runtime"
+	depends on SERIAL_SUPPORT_INTERRUPT
+	# addresses and the bound ABI are 32-bit (review #12 L2)
+	depends on !64BIT
+	select UART_INTERRUPT_DRIVEN
+	help
+	  The CREPE runtime: crepe_start(115200) in main() answers the shell
+	  from a thread of its own.  The link is the UART of the devicetree's
+	  chosen crepe,uart, else zephyr,console (then turn the console off:
+	  CONFIG_CONSOLE=n, CONFIG_LOG=n).
+
+if CREPE
+
+config CREPE_THREAD_STACK_SIZE
+	int "Stack of the CREPE thread"
+	default 4096
+	help
+	  Called functions run on this thread: raise it for functions with big
+	  locals or printf.
+
+config CREPE_THREAD_PRIORITY
+	int "Priority of the CREPE thread"
+	default 7
+	help
+	  A preemptible priority (0 and up): a long called function then does
+	  not starve threads of higher priority.
+
+config CREPE_RX_BUFFER_SIZE
+	int "Receive buffer of the link"
+	default 512
+
+endif

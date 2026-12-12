@@ -15,13 +15,19 @@
 
 /* ---- port selection ----------------------------------------------------
  * CREPE_PORT_* names the chip family: frame size, RAM window, interrupt
- * masking.  The four port hooks (crepe.h) come from ports/ for the Arduino
- * and STM32Cube frameworks; with any other framework, or none, the project's
+ * masking.  The four port hooks (crepe.h) come from ports/ for the Arduino,
+ * STM32Cube and ESP-IDF frameworks; with any other framework, or none, the project's
  * own crepe_port.c supplies them (templates/crepe_port.c).  A chip not listed
  * here is CREPE_PORT_GENERIC: 32-bit defaults, and %peek/%poke only when the
  * build defines CREPE_RAM_START and CREPE_RAM_END. */
 #if defined(CREPE_PORT_HOST)
 /* host build (unit tests, crepe-sim) */
+#elif defined(__ZEPHYR__) && defined(CONFIG_CREPE)
+/* Zephyr with the module (runtime/zephyr, ports/zephyr); before the chip
+ * families: Zephyr's Espressif HAL defines ESP_PLATFORM too.  Zephyr without
+ * the module (PlatformIO's framework = zephyr, the project's own
+ * crepe_port.c) is GENERIC (review #12 M2). */
+#define CREPE_PORT_ZEPHYR 1
 #elif defined(__AVR__)
 #define CREPE_PORT_AVR 1
 #elif defined(ARDUINO_ARCH_STM32)
@@ -33,7 +39,7 @@
 #define CREPE_PORT_STM32 1
 #elif defined(ARDUINO_ARCH_RP2040) || defined(PICO_RP2040)
 #define CREPE_PORT_RP2040 1
-#elif defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#elif (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)) && !defined(__ZEPHYR__)
 #define CREPE_PORT_ESP32 1 /* ESP32-C3 (RISC-V), ESP32-S3 (Xtensa) */
 #else
 #define CREPE_PORT_GENERIC 1
@@ -110,22 +116,48 @@ typedef uint16_t crepe_len_t;
 
 /* PC-driven reset over native USB (docs/protocol.md 6, USB_RESET): the PC
  * sets the CDC line coding to CREPE_RESET_BAUD and a timer interrupt reboots
- * the board, even while a called function never returns.  RP2040/RP2350 on
- * the Arduino-Pico (earlephilhower) core (ports/arduino).  Arduino's Mbed
- * core also defines ARDUINO_ARCH_RP2040 but has no TinyUSB or pico-sdk
- * headers, so it is left out (review M3): there the RESET button stops a
- * call. */
+ * the board, even while a called function never returns (ports/arduino):
+ *   - RP2040/RP2350 on the Arduino-Pico (earlephilhower) core.  Arduino's
+ *     Mbed core also defines ARDUINO_ARCH_RP2040 but has no TinyUSB or
+ *     pico-sdk headers, so it is left out (review M3).
+ *   - ATmega32U4 (Pro Micro, Leonardo, Micro) on the Arduino AVR core: uses
+ *     Timer0's compare B interrupt; a sketch that needs TIMER0_COMPB_vect
+ *     itself builds with -DCREPE_USB_RESET=0.  (Not tested with USBCON:
+ *     <avr/io.h> defines it, and crepe_core.c, which sets the HELLO bit,
+ *     does not include it.)
+ *   - Zephyr with a USB CDC ACM UART as the link (ports/zephyr): a k_timer
+ *     reads the line coding the USB stack keeps.
+ * Elsewhere the RESET button stops a call. */
 #ifndef CREPE_USB_RESET
 #if defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED) && !defined(CREPE_PORT_HOST)
+#define CREPE_USB_RESET 1
+#elif defined(ARDUINO) && defined(__AVR_ATmega32U4__) && !defined(CREPE_PORT_HOST)
+#define CREPE_USB_RESET 1
+#elif defined(__ZEPHYR__) && defined(CONFIG_CREPE) && (defined(CONFIG_USBD_CDC_ACM_CLASS) || defined(CONFIG_USB_CDC_ACM)) && \
+    (defined(CONFIG_UART_USE_RUNTIME_CONFIGURE) || defined(CONFIG_UART_LINE_CTRL))
+/* only where the port can read the line coding (review #12 L1) */
 #define CREPE_USB_RESET 1
 #else
 #define CREPE_USB_RESET 0
 #endif
 #endif
-#define CREPE_RESET_BAUD 1800u /* not 1200: that one enters the UF2 bootloader */
+/* not 1200: that one enters the bootloader (RP2040's UF2, 32U4's Caterina) */
+#define CREPE_RESET_BAUD 1800u
 
 #ifndef CREPE_BUILD_ID
 #define CREPE_BUILD_ID 0u
+#endif
+
+/* ---- whole frames out ----------------------------------------------------
+ * crepe_log() from another task than the one running crepe_poll() would mix
+ * its bytes into a frame being sent (review #6 H1).  A port with tasks
+ * defines CREPE_TX_LOCK() / CREPE_TX_UNLOCK() around each frame sent: the
+ * ESP-IDF port (ports/espidf) takes a FreeRTOS mutex.  A project's own port
+ * may define them too (-D CREPE_TX_LOCK=my_lock -D CREPE_TX_UNLOCK=my_unlock:
+ * functions taking no arguments).  Never from an interrupt. */
+#if !defined(CREPE_TX_LOCK) && (defined(CREPE_PORT_ZEPHYR) || (defined(ESP_PLATFORM) && !defined(ARDUINO) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST)))
+#define CREPE_TX_LOCK crepe_tx_lock
+#define CREPE_TX_UNLOCK crepe_tx_unlock
 #endif
 
 /* ---- ROM placement of generated tables ---------------------------------- */
@@ -157,6 +189,40 @@ typedef uint16_t crepe_len_t;
 #define CREPE_IRQ_SAVE(s) do { (s) = SREG; __asm__ __volatile__("cli" ::: "memory"); } while (0)
 #define CREPE_IRQ_RESTORE(s) do { SREG = (s); } while (0)
 typedef uint8_t crepe_irq_t;
+
+#elif defined(CREPE_PORT_ZEPHYR)
+/* the RAM Zephyr's linker script gives the image: on Espressif chips the
+ * data segment up to the heap's end (the low part of the SRAM is code, and
+ * a data read there faults on the C3), elsewhere from the image's RAM to the
+ * end of the kernel's RAM region */
+#include <zephyr/irq.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
+extern char _data_start[], _heap_sentry[];
+#define CREPE_RAM_START_ ((uint32_t)(uintptr_t)_data_start)
+#define CREPE_RAM_END_ ((uint32_t)(uintptr_t)_heap_sentry)
+#else
+/* from the image's first RAM byte (.data): __kernel_ram_start comes after
+ * it on Cortex-M, which left the globals out (user test, RP2040) */
+extern char _image_ram_start[], __kernel_ram_end[];
+#define CREPE_RAM_START_ ((uint32_t)(uintptr_t)_image_ram_start)
+#define CREPE_RAM_END_ ((uint32_t)(uintptr_t)__kernel_ram_end)
+#endif
+#ifdef __cplusplus
+}
+#endif
+#ifndef CREPE_RAM_START
+#define CREPE_RAM_START CREPE_RAM_START_
+#endif
+#ifndef CREPE_RAM_END
+#define CREPE_RAM_END CREPE_RAM_END_
+#endif
+#define CREPE_ADDR_TO_PTR(a) ((uint8_t *)(uintptr_t)(a))
+#define CREPE_IRQ_SAVE(s) do { (s) = irq_lock(); } while (0)
+#define CREPE_IRQ_RESTORE(s) do { irq_unlock(s); } while (0)
+typedef unsigned int crepe_irq_t;
 
 #elif defined(CREPE_PORT_ESP32)
 /* internal data RAM of the chip, from the data segment up to SOC_DRAM_HIGH

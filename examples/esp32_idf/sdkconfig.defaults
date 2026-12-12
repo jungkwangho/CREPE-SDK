@@ -1,0 +1,11 @@
+# CREPE owns the serial link (UART0 on a DevKit, USB Serial/JTAG on C3 / S3):
+# no console, no log output and no bootloader messages on it.  Only the
+# chip's ROM still prints its boot line; the shell skips it.  Text for the
+# shell: crepe_log().  (After changing this file, delete sdkconfig.<env> so
+# the next build takes it.)
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+# 1 ms ticks: vTaskDelay(pdMS_TO_TICKS(1)) waits 1 ms, not 0
+CONFIG_FREERTOS_HZ=1000

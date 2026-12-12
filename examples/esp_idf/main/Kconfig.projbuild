@@ -1,0 +1,18 @@
+menu "CREPE example"
+
+    config BOARD_LED_PIN
+        int "LED GPIO"
+        range -1 48
+        default 8 if IDF_TARGET_ESP32C3
+        default 21 if IDF_TARGET_ESP32S3
+        default 2
+        help
+            The on-board LED: GPIO2 on most ESP32 DevKits, GPIO8 on an
+            ESP32-C3 SuperMini, GPIO21 on a Seeed XIAO ESP32S3.
+
+    config BOARD_LED_ACTIVE_LOW
+        bool "LED lit when the pin is low"
+        default y if IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32S3
+        default n
+
+endmenu

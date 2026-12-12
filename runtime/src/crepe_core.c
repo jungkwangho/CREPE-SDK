@@ -7,7 +7,13 @@
 
 #if CREPE_ENABLED
 
-const uint32_t crepe_build_id RPC_ROM = CREPE_BUILD_ID;
+/* The build ID in HELLO.  0 here: after the link the build writes a hash of
+ * the image into the ELF (`crepe build-id --stamp`, tools/pio/gen_rpc.py and
+ * idf/crepe_bind.py), before the .bin/.hex is made from it.  volatile: the
+ * compiler would otherwise put the 0 it sees into send_hello().  GCC keeps a
+ * const volatile in .data on 32-bit targets (4 bytes of RAM, set from flash
+ * at boot), in flash on AVR (PROGMEM). */
+const volatile uint32_t crepe_build_id RPC_ROM = CREPE_BUILD_ID;
 
 #if defined(CREPE_PORT_ESP32)
 portMUX_TYPE crepe_mux = portMUX_INITIALIZER_UNLOCKED; /* CREPE_IRQ_SAVE (crepe_config.h) */
@@ -30,7 +36,14 @@ static crepe_len_t retain_len;
 
 #define FEATURES ((uint16_t)( \
     (CREPE_LOG ? CREPE_F_LOG : 0) | (CREPE_RETAIN ? CREPE_F_RETAIN : 0) | \
-    (CREPE_MEM ? CREPE_F_MEM : 0) | (CREPE_I64 ? CREPE_F_I64 : 0) |     (CREPE_USB_RESET ? CREPE_F_USB_RESET : 0)))
+    (CREPE_MEM ? CREPE_F_MEM : 0) | (CREPE_I64 ? CREPE_F_I64 : 0)))
+
+#if CREPE_USB_RESET
+uint8_t crepe_usb_reset_on;
+#define FEATURES_NOW ((uint16_t)(FEATURES | (crepe_usb_reset_on ? CREPE_F_USB_RESET : 0)))
+#else
+#define FEATURES_NOW FEATURES
+#endif
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)v); put16(p + 2, (uint16_t)(v >> 16)); }
@@ -61,9 +74,13 @@ static void send_hello(uint8_t seq)
 {
     uint8_t *p = crepe_buf + 3;
     p[0] = CREPE_PROTO_VER;
-    put16(p + 1, FEATURES);
+    put16(p + 1, FEATURES_NOW);
     put32(p + 3, CREPE_ROM_U32(&RPC_MANIFEST_HASH));
-    put32(p + 7, CREPE_ROM_U32(&crepe_build_id));
+#if defined(CREPE_PORT_AVR)
+    put32(p + 7, pgm_read_dword((const uint32_t *)&crepe_build_id));
+#else
+    put32(p + 7, crepe_build_id); /* a volatile read: the stamped value */
+#endif
     p[11] = CREPE_FRAME_MAX;
     put16(p + 12, CREPE_ARENA_SIZE);
     put32(p + 14, CREPE_RAM_START);

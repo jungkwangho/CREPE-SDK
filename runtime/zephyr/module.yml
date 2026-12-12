@@ -1,0 +1,10 @@
+# The CREPE runtime as a Zephyr module.  An application adds it before
+# find_package(Zephyr), with the folder this file's parent was copied to:
+#
+#     list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/crepe)
+#
+# (or a west.yml project).  prj.conf: CONFIG_CREPE=y.  See zephyr/CMakeLists.txt.
+name: crepe
+build:
+  cmake: zephyr
+  kconfig: zephyr/Kconfig

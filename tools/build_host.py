@@ -88,6 +88,8 @@ def compile_exe(exe, sources, defines=(), includes=(), icon=False):
         cmd += ["-D" + d for d in defines] + ["-I" + i for i in incs] + list(sources)
         if os.name == "nt":
             cmd.append("-lws2_32")
+        else:
+            cmd.append("-pthread")  # crepe-sim --parent watches on a thread
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         sys.stdout.write(r.stdout + r.stderr)

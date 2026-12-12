@@ -17,6 +17,7 @@
 #
 # pre:  binds from the sources, so rpc_table.c exists when PlatformIO collects
 #       the files to build (the toolchain is not set up yet at this point).
+# post: also stamps the build ID into the ELF after the link (crepe build-id).
 # post: the toolchain and the build flags are known: every header of src/ and
 #       include/ goes through the board's preprocessor (`-dM -E`, the build's
 #       -D flags and include paths), and crepe binds again with those macro
@@ -143,6 +144,18 @@ def refresh_checksum():
         sys.stderr.write("crepe: project.checksum not updated (%s)\n" % e)
 
 
+def touch_cmake():
+    # ESP-IDF builds src/ through CMake, whose file GLOB is taken again only
+    # when CMake configures, which PlatformIO decides from the CMakeLists'
+    # and sdkconfig's times: a generated file that appeared or went away
+    # would be left out of, or still in, the build (review #6 M2)
+    if "espidf" not in env.subst("$PIOFRAMEWORK"):  # noqa: F821
+        return
+    f = os.path.join(project, "src", "CMakeLists.txt")
+    if os.path.isfile(f):
+        os.utime(f, None)
+
+
 def headers():
     for sub in ("src", "include"):
         root = os.path.join(project, sub)
@@ -194,6 +207,32 @@ def post_listed():
     return any(s.strip().startswith("post:") and s.strip().endswith("gen_rpc.py") for s in scripts)
 
 
+def stamp_build_id(target, source, env):
+    # the build ID the board sends in HELLO, written into the ELF before the
+    # .bin/.hex is made from it (crepe build-id); without it the board says
+    # "unknown" and names of variables are not used - not worth failing for
+    elf = str(target[0])
+    r = subprocess.run([crepe, "build-id", "--stamp", elf], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    if r.returncode != 0:
+        why = (r.stderr.strip().splitlines() or ["?"])[0] if r.returncode != 2 else "this crepe is older than the build ID"
+        sys.stderr.write(f"crepe: no build ID in {os.path.basename(elf)}: {why}\n")
+    return 0
+
+
+# the post run: PROGNAME is the platform's by now (pre scripts run before it is set)
+is_post = "CREPE_PRE_DONE" in env  # noqa: F821
+if not IDE_ONLY and not is_post:
+    # debug information in the ELF for crepe symbols: with LTO (Arduino AVR)
+    # the link step makes the code, and without -g there it leaves none for
+    # the project's sources (-g alone in build_flags is not enough).  Not
+    # loaded on the board: the firmware's size does not change.  Without LTO
+    # the link only copies the objects' DWARF, so -g there changes nothing
+    # (review #11 L8); objects compiled without -g still have none.
+    env.Append(LINKFLAGS=["-g"])  # noqa: F821
+if not IDE_ONLY and is_post:
+    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", env.VerboseAction(stamp_build_id, "crepe build-id"))  # noqa: F821
+
 if IDE_ONLY:
     pass  # IntelliSense only: nothing is built
 elif "CREPE_PRE_DONE" not in env:  # noqa: F821
@@ -203,6 +242,7 @@ elif "CREPE_PRE_DONE" not in env:  # noqa: F821
     bind([], quiet=post_listed())
     if generated() != had:
         refresh_checksum()
+        touch_cmake()
 elif not any(True for _ in headers()):
     bind([], quiet=False)  # no header to take macro values from
 else:

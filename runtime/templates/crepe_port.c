@@ -1,7 +1,7 @@
 /* crepe_port.c - connects the CREPE runtime to this board's serial link.
  *
- * CREPE has ready-made ports for the Arduino and STM32Cube frameworks.  For
- * any other framework (ESP-IDF, Zephyr, pico-sdk, ...) or none, this file
+ * CREPE has ready-made ports for the Arduino, STM32Cube, ESP-IDF and
+ * Zephyr frameworks.  For any other (pico-sdk, ...) or none, this file
  * supplies the four hooks the runtime needs.  Fill them in with your
  * platform's UART or USB serial code, then delete the #warning line.
  *
@@ -53,37 +53,5 @@ uint32_t crepe_micros(void)
     return 0;
 }
 
-/* Example: ESP-IDF, UART0 (the USB port of a DevKit).  Move the console
- * elsewhere (menuconfig: Component config > ESP System Settings > Channel
- * for console output) or turn logging down, so logs stay off this link.
- *
- *     #include "driver/uart.h"
- *     #include "esp_timer.h"
- *
- *     void crepe_port_setup(void)          call it before crepe_init()
- *     {
- *         uart_config_t c = { .baud_rate = 115200, .data_bits = UART_DATA_8_BITS,
- *                             .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
- *                             .flow_ctrl = UART_HW_FLOWCTRL_DISABLE };
- *         uart_param_config(UART_NUM_0, &c);
- *         uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0);
- *     }
- *     int16_t crepe_port_getc(void)
- *     {
- *         uint8_t b;
- *         return uart_read_bytes(UART_NUM_0, &b, 1, 0) == 1 ? b : -1;
- *     }
- *     void crepe_port_putc(uint8_t b) { uart_write_bytes(UART_NUM_0, (const char *)&b, 1); }
- *     void crepe_port_flush(void) {}
- *     uint32_t crepe_micros(void) { return (uint32_t)esp_timer_get_time(); }
- *
- *     void app_main(void)
- *     {
- *         crepe_port_setup();
- *         crepe_init();
- *         for (;;) {
- *             crepe_poll();
- *             vTaskDelay(1);                 let other tasks run
- *         }
- *     }
- */
+/* A worked example of these four hooks on top of a UART driver and a USB
+ * serial driver, with a task that polls: runtime/ports/espidf (ESP-IDF). */
