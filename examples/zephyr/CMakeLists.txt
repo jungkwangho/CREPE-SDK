@@ -1,6 +1,13 @@
 # Zephyr + CREPE: any board Zephyr supports whose link to the PC has a UART
 # driver with interrupts (a UART, the ESP32-C3/-S3 USB Serial/JTAG, USB CDC
-# ACM: boards/rpi_pico.*, boards/rp2040_zero.*).
+# ACM: boards/rpi_pico.*, boards/rp2040_zero.*, boards/arduino_uno_r4_minima.*).
+#
+# Arduino UNO R4 Minima (-b arduino_uno_r4@minima): needs the hal_renesas
+# module (west update hal_renesas); the image goes at 0x4000 behind the
+# board's DFU bootloader, which stays: F5 uploads build/<board>/zephyr/
+# crepe_dfu.bin with dfu-util (the Arduino IDE's "Arduino UNO R4 Boards"
+# brings it), entering the bootloader with the 1200-baud touch.  The first
+# time, from other firmware, press RESET twice if the touch is not taken.
 #
 #   west build -b esp32c3_supermini      build (crepe bind included)
 #   west flash

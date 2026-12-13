@@ -17,6 +17,10 @@
  *   ESP32-C3/S3: Serial = the chip's USB Serial/JTAG port (build with
  *           ARDUINO_USB_MODE=1 ARDUINO_USB_CDC_ON_BOOT=1); like RP2040, opening
  *           it does not reset the board.
+ *   UNO R4: Arduino Renesas core.  Minima: Serial = the RA4M1's own USB CDC
+ *           (TinyUSB in the USB interrupt); opening it does not reset the
+ *           board; the PC resets it with CREPE_RESET_BAUD (an FspTimer
+ *           checks).  WiFi: Serial goes through the on-board ESP32-S3.
  *   STM32:  STM32 Arduino core (STM32duino), e.g. Blue Pill (STM32F103C8):
  *           Serial = USB CDC on PA11/PA12 (build with
  *           PIO_FRAMEWORK_ARDUINO_ENABLE_CDC and USBCON); opening it does not
@@ -27,16 +31,21 @@
  *     void setup() { crepe_begin(115200); ... }
  *     void loop()  { crepe_poll(); ... }
  */
-#if defined(ARDUINO) && (defined(__AVR__) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_STM32)) && !defined(CREPE_PORT_HOST)
+#if defined(ARDUINO) && (defined(__AVR__) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_STM32) || \
+                         defined(ARDUINO_ARCH_RENESAS)) && !defined(CREPE_PORT_HOST)
 #include <Arduino.h>
 #include "crepe.h"
+#if CREPE_ENABLED && CREPE_USB_RESET && defined(ARDUINO_ARCH_RENESAS)
+#include <FspTimer.h>
+#endif
 
 #if CREPE_ENABLED
 extern "C" {
 
 int16_t crepe_port_getc(void) { return (int16_t)Serial.read(); }
 void crepe_port_putc(uint8_t b) { Serial.write(b); }
-#if defined(ARDUINO_ARCH_RP2040) || (defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT) || defined(USBCON)
+#if defined(ARDUINO_ARCH_RP2040) || (defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT) || defined(USBCON) || \
+    (defined(ARDUINO_ARCH_RENESAS) && CREPE_USB_RESET)
 /* USB CDC (RP2040, ESP32-C3/S3, ATmega32U4, STM32 with USBCON): push the USB packet out now instead of
  * waiting for the next SOF poll.  (On a UART, Serial.flush() would only wait.) */
 void crepe_port_flush(void) { Serial.flush(); }
@@ -90,6 +99,39 @@ static void crepe_usb_reset_start(void)
 {
     TIMSK0 |= _BV(OCIE0B);
     crepe_usb_reset_on = 1;
+}
+#elif CREPE_USB_RESET && defined(ARDUINO_ARCH_RENESAS)
+/* UNO R4 Minima: the core takes the PC's SET_LINE_CODING in its USB
+ * interrupt (Serial.baud() changes even while a called function never
+ * returns); a 50 Hz FspTimer, also an interrupt, sees the reset baud held for
+ * three checks and resets the chip into the sketch (the bootloader stays
+ * only after a double tap or the 1200 baud touch).  A sketch that needs
+ * every timer builds with -DCREPE_USB_RESET=0.  (FspTimer.h is included
+ * above, outside extern "C".) */
+static FspTimer crepe_reset_timer;
+
+static void crepe_reset_check(timer_callback_args_t *a)
+{
+    static uint8_t held;
+    (void)a;
+    if (Serial.baud() != CREPE_RESET_BAUD) {
+        held = 0;
+    } else if (++held >= 3) {
+        NVIC_SystemReset();
+    }
+}
+
+static void crepe_usb_reset_start(void)
+{
+    uint8_t type = 0;
+    int8_t ch = FspTimer::get_available_timer(type);
+    if (ch < 0) {
+        return; /* no timer left: the RESET button stops a call */
+    }
+    if (crepe_reset_timer.begin(TIMER_MODE_PERIODIC, type, ch, 50.0f, 0.0f, crepe_reset_check) && crepe_reset_timer.setup_overflow_irq() &&
+        crepe_reset_timer.open() && crepe_reset_timer.start()) {
+        crepe_usb_reset_on = 1;
+    }
 }
 #elif CREPE_USB_RESET
 /* The core runs TinyUSB from a timer interrupt, so the PC's SET_LINE_CODING

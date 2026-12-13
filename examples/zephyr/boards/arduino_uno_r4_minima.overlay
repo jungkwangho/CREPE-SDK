@@ -1,0 +1,40 @@
+/* Arduino UNO R4 Minima (-b arduino_uno_r4@minima): the link is USB CDC ACM
+ * on the RA4M1's own USB port (the board has no USB-UART); the console stays
+ * on D0/D1.  The USB clock is the 48 MHz HOCO, as in the Arduino core.  The
+ * image goes at 0x4000 behind the board's DFU bootloader, which stays. */
+/ {
+	chosen {
+		crepe,uart = &cdc_acm_uart0;
+	};
+};
+
+&uclk {
+	clocks = <&hoco>;
+	div = <1>;
+	status = "okay";
+};
+
+&pinctrl {
+	usbfs_default: usbfs_default {
+		group1 {
+			/* USB_VBUS (P407), as on Renesas' EK boards */
+			psels = <RA_PSEL(RA_PSEL_USBFS, 4, 7)>;
+			drive-strength = "high";
+		};
+	};
+};
+
+&usbfs {
+	pinctrl-0 = <&usbfs_default>;
+	pinctrl-names = "default";
+	maximum-speed = "full-speed";
+	status = "okay";
+
+	zephyr_udc0: udc {
+		status = "okay";
+
+		cdc_acm_uart0: cdc_acm_uart0 {
+			compatible = "zephyr,cdc-acm-uart";
+		};
+	};
+};

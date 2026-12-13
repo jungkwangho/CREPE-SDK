@@ -38,6 +38,26 @@
 #include <pico/bootrom.h>
 #endif
 #endif
+#if defined(CONFIG_BOARD_ARDUINO_UNO_R4)
+#include <zephyr/init.h>
+#include <soc.h>
+#endif
+
+#if defined(CONFIG_BOARD_ARDUINO_UNO_R4) && (defined(CONFIG_USB_DEVICE_STACK_NEXT) || defined(CONFIG_USB_DEVICE_STACK))
+/* Arduino UNO R4: the RA4M1 runs at 5 V, so its USB transceiver needs the
+ * chip's own 3.3 V regulator (USBMC.VDCEN), which Zephyr's USB driver
+ * leaves off: no USB device appears without it (user test, UNO R4 Minima;
+ * the Arduino core sets it the same way).  The module is started first: a
+ * write to a stopped module is lost, as when the application enables USB
+ * itself later in main() (review #20 L3). */
+static int crepe_r4_usb_regulator(void)
+{
+    R_BSP_MODULE_START(FSP_IP_USBFS, 0);
+    R_USB_FS0->USBMC_b.VDCEN = 1;
+    return 0;
+}
+SYS_INIT(crepe_r4_usb_regulator, APPLICATION, 99);
+#endif
 
 #if DT_HAS_CHOSEN(crepe_uart)
 #define CREPE_UART_NODE DT_CHOSEN(crepe_uart)
@@ -74,6 +94,16 @@ static void reset_check(struct k_timer *t)
 #else /* CONFIG_UART_LINE_CTRL (crepe_config.h: CREPE_USB_RESET needs one) */
     uart_line_ctrl_get(link, UART_LINE_CTRL_BAUD_RATE, &baud);
 #endif
+#ifdef CONFIG_UART_LINE_CTRL
+    /* the touch closes the port at 1200 baud (DTR off), as the Arduino core
+     * asks: a terminal that opens the port at 1200 keeps DTR on and is not
+     * sent to the bootloader (review #20 L2) */
+    if (baud == 1200) {
+        uint32_t dtr = 0;
+        if (uart_line_ctrl_get(link, UART_LINE_CTRL_DTR, &dtr) == 0 && dtr)
+            baud = 0;
+    }
+#endif
     if (baud != CREPE_RESET_BAUD && baud != 1200) {
         held = 0;
     } else if (++held >= 3) {
@@ -82,6 +112,16 @@ static void reset_check(struct k_timer *t)
          * Arduino-Pico core and picotool expect - uploads need no button */
         if (baud == 1200)
             reset_usb_boot(0, 0);
+#elif defined(CONFIG_BOARD_ARDUINO_UNO_R4)
+        /* 1200 baud: the board's DFU bootloader (the Arduino core's
+         * double-tap word in VBTBKR[0], then a reset), which keeps the
+         * image at 0x4000: dfu-util uploads need no button */
+        if (baud == 1200) {
+            R_SYSTEM->PRCR = 0xA502u; /* PRC1: the backup registers */
+            *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
+            R_SYSTEM->PRCR = 0xA500u;
+            NVIC_SystemReset();
+        }
 #endif
         if (baud == CREPE_RESET_BAUD)
             sys_reboot(SYS_REBOOT_COLD);

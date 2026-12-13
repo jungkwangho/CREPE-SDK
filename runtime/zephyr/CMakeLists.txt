@@ -44,6 +44,16 @@ set_property(GLOBAL APPEND PROPERTY post_build_patch_elf_commands
         --project "${APPLICATION_SOURCE_DIR}"
         --build-id "${ZEPHYR_BINARY_DIR}/${CONFIG_KERNEL_BIN_NAME}.elf")
 
+# Arduino UNO R4: zephyr.bin runs from 0x4000 up to the option-setting
+# words at 0x01010018 (16 MB of padding).  crepe_dfu.bin is the image without
+# them, for the board's DFU bootloader (dfu-util -a 0), which keeps its own.
+if(CONFIG_BOARD_ARDUINO_UNO_R4)
+    set_property(GLOBAL APPEND PROPERTY extra_post_build_commands
+        COMMAND ${CMAKE_OBJCOPY} -O binary --remove-section=.option_setting*
+            ${ZEPHYR_BINARY_DIR}/${CONFIG_KERNEL_BIN_NAME}.elf ${ZEPHYR_BINARY_DIR}/crepe_dfu.bin)
+    set_property(GLOBAL APPEND PROPERTY extra_post_build_byproducts ${ZEPHYR_BINARY_DIR}/crepe_dfu.bin)
+endif()
+
 # crepe_bind(<target> [SRC <folder>]): the Binder on the application's
 # folder (src/ by default): rpc_table.c there, rpc_manifest.json in the
 # application folder.  It runs again when a source or header of the folder,

@@ -15,7 +15,7 @@ The shell is the **CREPE extension for VS Code** ([Visual Studio Marketplace](ht
 | `runtime/` | The CREPE runtime, a PlatformIO library (C99): `crepe_begin()`, `crepe_poll()`, the link to the PC |
 | `tools/pio/gen_rpc.py` | The Binder build script: finds your functions and generates the call table at every build |
 | `tools/build_host.py` | Builds the simulator (`crepe-sim`), to run your C code on the PC without a board |
-| `examples/` | Projects for RP2040, ESP32, AVR (Uno, Nano, Pro Micro), STM32 and the simulator |
+| `examples/` | Projects for RP2040, ESP32, AVR (Uno, Nano, Pro Micro), STM32, the Arduino UNO R4 Minima and the simulator |
 
 [한국어 설명은 아래에 있습니다.](#한국어)
 
@@ -49,11 +49,11 @@ The extension carries a copy of this SDK that matches its own `crepe` program.
 
 The runtime and the `crepe` program speak one protocol: use the runtime of the same release as your extension.
 
-Ready-made ports: the Arduino framework (`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`), STM32Cube (Nucleo-F401RE), ESP-IDF and Zephyr.
+Ready-made ports: the Arduino framework (`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`, `renesas-ra`), STM32Cube (Nucleo-F401RE), ESP-IDF and Zephyr.
 
 **ESP-IDF** (`idf.py`, 5.3 or later): copy `runtime/` to your project's `components/crepe/`, then in `main/CMakeLists.txt` add `REQUIRES crepe` (when it lists requirements) and `crepe_bind()` after `idf_component_register`, and call `crepe_start(115200)` in `app_main()`. Example: `examples/esp_idf`.
 
-**Zephyr** (4.x, `west build`): copy `runtime/` to your application's `crepe/` and add it before `find_package(Zephyr)` with `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/crepe)`; call `crepe_bind(app)` after `target_sources(app ...)`, set `CONFIG_CREPE=y` in `prj.conf` (and turn the console off when CREPE uses its UART), and call `crepe_start(115200)` in `main()`. The link is the devicetree's `chosen crepe,uart`, else `zephyr,console`. Example: `examples/zephyr` (ESP32 chips, RP2040 over USB CDC ACM). In VS Code, **CREPE: Add CREPE to This Project** makes these changes, and F5 builds with `west`, flashes and connects.
+**Zephyr** (4.x, `west build`): copy `runtime/` to your application's `crepe/` and add it before `find_package(Zephyr)` with `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/crepe)`; call `crepe_bind(app)` after `target_sources(app ...)`, set `CONFIG_CREPE=y` in `prj.conf` (and turn the console off when CREPE uses its UART), and call `crepe_start(115200)` in `main()`. The link is the devicetree's `chosen crepe,uart`, else `zephyr,console`. Example: `examples/zephyr` (ESP32 chips; RP2040 and the Arduino UNO R4 Minima over USB CDC ACM — the R4 needs the hal_renesas module and is uploaded through its DFU bootloader with dfu-util, `build/<board>/zephyr/crepe_dfu.bin`). In VS Code, **CREPE: Add CREPE to This Project** makes these changes, and F5 builds with `west`, flashes and connects.
 
 **Any other framework, or none** (pico-sdk, bare metal): copy `runtime/templates/crepe_port.c` to your `src/` and fill in its four functions with your serial code: receive a byte, send a byte, end of frame, a microsecond counter. Then call `crepe_init()` once and `crepe_poll()` often. The template explains the rest.
 
@@ -72,7 +72,7 @@ Mozilla Public License 2.0 (see `LICENSE`). The runtime is compiled into your fi
 | `runtime/` | CREPE 런타임, PlatformIO 라이브러리(C99): `crepe_begin()`, `crepe_poll()`, PC와의 통신 |
 | `tools/pio/gen_rpc.py` | Binder 빌드 스크립트: 빌드할 때마다 함수를 찾아 호출 표를 만듦 |
 | `tools/build_host.py` | 시뮬레이터(`crepe-sim`) 빌드: 보드 없이 PC에서 C 코드를 돌림 |
-| `examples/` | RP2040, ESP32, AVR(Uno, Nano, Pro Micro), STM32, 시뮬레이터 예제 |
+| `examples/` | RP2040, ESP32, AVR(Uno, Nano, Pro Micro), STM32, Arduino UNO R4 Minima, 시뮬레이터 예제 |
 
 ### VS Code에서 (쉬운 방법)
 
@@ -98,11 +98,11 @@ CREPE 확장을 설치하고 명령 팔레트에서:
 
 런타임과 `crepe`는 같은 프로토콜을 쓰므로, 확장과 같은 릴리스의 런타임을 쓰십시오.
 
-미리 만든 포트: Arduino 프레임워크(`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`), STM32Cube(Nucleo-F401RE), ESP-IDF, Zephyr.
+미리 만든 포트: Arduino 프레임워크(`atmelavr`, `atmelmegaavr`, `ststm32`, `raspberrypi`, `espressif32`, `renesas-ra`), STM32Cube(Nucleo-F401RE), ESP-IDF, Zephyr.
 
 **ESP-IDF**(`idf.py`, 5.3 이상): `runtime/`을 프로젝트의 `components/crepe/`에 복사하고, `main/CMakeLists.txt`에 `REQUIRES crepe`(요구 목록이 있으면)와 `idf_component_register` 뒤의 `crepe_bind()`를 넣고, `app_main()`에서 `crepe_start(115200)`을 부릅니다. 예제: `examples/esp_idf`.
 
-**Zephyr**(4.x, `west build`): `runtime/`을 애플리케이션의 `crepe/`에 복사하고 `find_package(Zephyr)` 앞에 `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/crepe)`를 넣습니다. `target_sources(app ...)` 뒤에 `crepe_bind(app)`, `prj.conf`에 `CONFIG_CREPE=y`(CREPE가 콘솔 UART를 쓰면 콘솔은 끔), `main()`에서 `crepe_start(115200)`. 연결은 devicetree의 `chosen crepe,uart`, 없으면 `zephyr,console`입니다. 예제: `examples/zephyr`(ESP32 계열, USB CDC ACM의 RP2040). VS Code에서는 **CREPE: Add CREPE to This Project**가 이 변경을 해 주고, F5가 `west`로 빌드해 올린 뒤 연결합니다.
+**Zephyr**(4.x, `west build`): `runtime/`을 애플리케이션의 `crepe/`에 복사하고 `find_package(Zephyr)` 앞에 `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/crepe)`를 넣습니다. `target_sources(app ...)` 뒤에 `crepe_bind(app)`, `prj.conf`에 `CONFIG_CREPE=y`(CREPE가 콘솔 UART를 쓰면 콘솔은 끔), `main()`에서 `crepe_start(115200)`. 연결은 devicetree의 `chosen crepe,uart`, 없으면 `zephyr,console`입니다. 예제: `examples/zephyr`(ESP32 계열; USB CDC ACM의 RP2040과 Arduino UNO R4 Minima — R4는 hal_renesas 모듈이 필요하고 DFU 부트로더로 dfu-util을 써서 올림, `build/<보드>/zephyr/crepe_dfu.bin`). VS Code에서는 **CREPE: Add CREPE to This Project**가 이 변경을 해 주고, F5가 `west`로 빌드해 올린 뒤 연결합니다.
 
 **그 밖의 프레임워크나 프레임워크 없음**(pico-sdk, 베어메탈): `runtime/templates/crepe_port.c`를 `src/`에 복사하고 네 함수를 보드의 시리얼 코드로 채웁니다(바이트 받기, 바이트 보내기, 프레임 끝, 마이크로초 카운터). 그다음 `crepe_init()`을 한 번, `crepe_poll()`을 자주 부릅니다. 나머지 설명은 틀 안에 있습니다.
 

@@ -39,12 +39,14 @@
 #define CREPE_PORT_STM32 1
 #elif defined(ARDUINO_ARCH_RP2040) || defined(PICO_RP2040)
 #define CREPE_PORT_RP2040 1
+#elif defined(ARDUINO_ARCH_RENESAS)
+#define CREPE_PORT_RENESAS 1 /* Arduino UNO R4 (RA4M1, Cortex-M4) */
 #elif (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)) && !defined(__ZEPHYR__)
 #define CREPE_PORT_ESP32 1 /* ESP32-C3 (RISC-V), ESP32-S3 (Xtensa) */
 #else
 #define CREPE_PORT_GENERIC 1
 #endif
-#if defined(CREPE_PORT_STM32) || defined(CREPE_PORT_STM32DUINO) || defined(CREPE_PORT_RP2040)
+#if defined(CREPE_PORT_STM32) || defined(CREPE_PORT_STM32DUINO) || defined(CREPE_PORT_RP2040) || defined(CREPE_PORT_RENESAS)
 #define CREPE_CORTEX_M 1 /* PRIMASK interrupt masking, plain ROM tables */
 #endif
 
@@ -133,6 +135,14 @@ typedef uint16_t crepe_len_t;
 #define CREPE_USB_RESET 1
 #elif defined(ARDUINO) && defined(__AVR_ATmega32U4__) && !defined(CREPE_PORT_HOST)
 #define CREPE_USB_RESET 1
+#elif defined(CREPE_PORT_RENESAS) && !defined(NO_USB) && !defined(CREPE_PORT_HOST)
+/* UNO R4 Minima: TinyUSB runs in the USB interrupt, an FspTimer checks the
+ * baud (ports/arduino).  The R4 WiFi's USB goes through its ESP32-S3: no. */
+#if defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOR4_MINIMA)
+#define CREPE_USB_RESET 1
+#else
+#define CREPE_USB_RESET 0
+#endif
 #elif defined(__ZEPHYR__) && defined(CONFIG_CREPE) && (defined(CONFIG_USBD_CDC_ACM_CLASS) || defined(CONFIG_USB_CDC_ACM)) && \
     (defined(CONFIG_UART_USE_RUNTIME_CONFIGURE) || defined(CONFIG_UART_LINE_CTRL))
 /* only where the port can read the line coding (review #12 L1) */
@@ -140,6 +150,9 @@ typedef uint16_t crepe_len_t;
 #else
 #define CREPE_USB_RESET 0
 #endif
+#endif
+#if CREPE_USB_RESET && defined(CREPE_PORT_RENESAS) && !(defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOR4_MINIMA))
+#error "CREPE_USB_RESET works on the UNO R4 Minima only (the R4 WiFi's USB goes through its ESP32-S3)"
 #endif
 /* not 1200: that one enters the bootloader (RP2040's UF2, 32U4's Caterina) */
 #define CREPE_RESET_BAUD 1800u
@@ -263,12 +276,14 @@ typedef uint8_t crepe_irq_t;
 #ifndef CREPE_RAM_END
 #if defined(CREPE_PORT_RP2040)
 #define CREPE_RAM_END 0x20042000u /* 264 KB: SRAM0-3 striped + SRAM4/5 */
+#elif defined(CREPE_PORT_RENESAS) && (defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOWIFIR4) || defined(ARDUINO_UNOR4_MINIMA) || defined(ARDUINO_UNOR4_WIFI))
+#define CREPE_RAM_END 0x20008000u /* RA4M1: 32 KB */
 #elif defined(STM32F401xE)
 #define CREPE_RAM_END 0x20018000u /* 96 KB */
 #elif defined(STM32F103xB) || defined(STM32F103x8)
 #define CREPE_RAM_END 0x20005000u /* 20 KB (F103C8 / CB) */
 #else
-#error "define CREPE_RAM_END for this STM32"
+#error "define CREPE_RAM_END for this board (-D CREPE_RAM_END=0x...)"
 #endif
 #endif
 #define CREPE_ADDR_TO_PTR(a) ((uint8_t *)(uintptr_t)(a))
