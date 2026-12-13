@@ -63,6 +63,21 @@ void log_burst(uint8_t n)
 /* Restart the chip from the firmware (the shell reconnects). */
 void restart(void) { sys_reboot(SYS_REBOOT_COLD); }
 
+/* The crash report: crash_now(1) writes through a bad pointer.  On
+ * Cortex-M (RP2040, UNO R4; CONFIG_CREPE_CRASH_DUMP) the board restarts and
+ * the shell, given the ELF (F5 does), shows the line below, the fault and
+ * the calls.  The ESP32 chips stop in Zephyr's own fatal error handler. */
+static int __attribute__((noinline)) crash_store(volatile int *p)
+{
+    *p = 1; return *p; /* <- the report names this line (one line: a bus
+                        * fault on a write is reported at a later instruction) */
+}
+
+int crash_now(int v)
+{
+    return crash_store((volatile int *)0xF0000000u) + v;
+}
+
 void board_init(void)
 {
 #if DT_NODE_EXISTS(DT_ALIAS(led0))
