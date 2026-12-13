@@ -1,4 +1,4 @@
-/* Raspberry Pi Pico and boards like it (RP2040-Zero: build with -b rpi_pico):
+/* Raspberry Pi Pico (the RP2040-Zero has its own board: rp2040_zero.overlay):
  * the link is USB CDC ACM on the chip's own USB port; the console stays on
  * UART0 (GPIO0/1). */
 / {

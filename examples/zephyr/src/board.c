@@ -1,9 +1,11 @@
 /* Functions callable from `crepe shell` (bound automatically by `crepe bind`):
- * plain C on Zephyr's APIs.  The LED is the devicetree's led0 alias, where
- * the board has one. */
+ * plain C on Zephyr's APIs.  The LED is the devicetree's led0 alias, else an
+ * RGB LED (led-strip alias, lit white: the RP2040-Zero's WS2812 on GPIO16,
+ * -b rp2040_zero), where the board has one. */
 #include <stdint.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/led_strip.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
 #include <crepe.h>
@@ -17,13 +19,21 @@ void counter_inc(void) { counter++; }
 
 #if DT_NODE_EXISTS(DT_ALIAS(led0))
 static const struct gpio_dt_spec board_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+#elif DT_NODE_EXISTS(DT_ALIAS(led_strip)) && defined(CONFIG_LED_STRIP)
+#define BOARD_LED_STRIP 1
+static const struct device *const board_strip = DEVICE_DT_GET(DT_ALIAS(led_strip));
 #endif
 
-/* On-board LED on (1) or off (0); 0 when the board has none (no led0 alias). */
+/* On-board LED on (1) or off (0); 0 when the board has none (no led0 or
+ * led-strip alias) or the LED did not take it. */
 uint8_t led(uint8_t on)
 {
 #if DT_NODE_EXISTS(DT_ALIAS(led0))
     return gpio_pin_set_dt(&board_led, on != 0) == 0;
+#elif defined(BOARD_LED_STRIP)
+    /* dim white: full brightness is glaring this close */
+    struct led_rgb px = { .r = on ? 32 : 0, .g = on ? 32 : 0, .b = on ? 32 : 0 };
+    return device_is_ready(board_strip) && led_strip_update_rgb(board_strip, &px, 1) == 0;
 #else
     (void)on;
     return 0;
@@ -58,5 +68,7 @@ void board_init(void)
 #if DT_NODE_EXISTS(DT_ALIAS(led0))
     if (gpio_is_ready_dt(&board_led))
         gpio_pin_configure_dt(&board_led, GPIO_OUTPUT_INACTIVE);
+#elif defined(BOARD_LED_STRIP)
+    led(0);
 #endif
 }

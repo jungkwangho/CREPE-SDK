@@ -1,6 +1,6 @@
 # Zephyr + CREPE: any board Zephyr supports whose link to the PC has a UART
 # driver with interrupts (a UART, the ESP32-C3/-S3 USB Serial/JTAG, USB CDC
-# ACM: boards/rpi_pico.*).
+# ACM: boards/rpi_pico.*, boards/rp2040_zero.*).
 #
 #   west build -b esp32c3_supermini      build (crepe bind included)
 #   west flash

@@ -1,0 +1,14 @@
+/* Waveshare RP2040-Zero (-b rp2040_zero; its LED is the WS2812 on GPIO16):
+ * the link is USB CDC ACM on the chip's own USB port; the console stays on
+ * UART0 (GPIO0/1). */
+/ {
+	chosen {
+		crepe,uart = &cdc_acm_uart0;
+	};
+};
+
+&zephyr_udc0 {
+	cdc_acm_uart0: cdc_acm_uart0 {
+		compatible = "zephyr,cdc-acm-uart";
+	};
+};
