@@ -26,5 +26,6 @@ endif()
 
 idf_component_register(
     SRCS ${crepe_srcs} "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_port_espidf.c"
+         "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_crash_esp32.c"
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
-    PRIV_REQUIRES ${crepe_drivers} esp_timer)
+    PRIV_REQUIRES ${crepe_drivers} esp_timer espcoredump esp_app_format)

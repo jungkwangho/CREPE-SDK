@@ -268,6 +268,27 @@ extern portMUX_TYPE crepe_mux;
 #define CREPE_IRQ_SAVE(s) do { (s) = 0; portENTER_CRITICAL(&crepe_mux); } while (0)
 #define CREPE_IRQ_RESTORE(s) do { (void)(s); portEXIT_CRITICAL(&crepe_mux); } while (0)
 typedef uint8_t crepe_irq_t;
+/* the crash report from ESP-IDF's core dump in flash (Arduino-ESP32 writes
+ * one; ESP-IDF projects: CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH and a coredump
+ * partition): ports/espidf/crepe_crash_esp32.c.  -DCREPE_NO_CRASH_DUMP: off */
+#include "sdkconfig.h"
+#include "esp_idf_version.h"
+/* the summary API: IDF 6 with core dump to flash; IDF 5 only with the ELF
+ * format (review #22 L2) */
+#if defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH) && !defined(CREPE_NO_CRASH_DUMP) && \
+    (ESP_IDF_VERSION_MAJOR >= 6 || defined(CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF))
+#define CREPE_CRASH_ESP32 1
+#ifdef __cplusplus
+extern "C" {
+#endif
+void crepe_esp_crash_load(void);
+void crepe_esp_crash_poll(void);
+#ifdef __cplusplus
+}
+#endif
+#define CREPE_INIT_HOOK() crepe_esp_crash_load()
+#define CREPE_POLL_HOOK() crepe_esp_crash_poll()
+#endif
 
 #elif defined(CREPE_CORTEX_M)
 #ifndef CREPE_RAM_START

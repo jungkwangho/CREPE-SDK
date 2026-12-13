@@ -214,6 +214,9 @@ void crepe_frame_send(uint8_t *raw, crepe_len_t plen, uint8_t seq, uint8_t type)
 void crepe_poll(void)
 {
     int16_t c;
+#ifdef CREPE_POLL_HOOK
+    CREPE_POLL_HOOK(); /* ESP32: erase the core dump the shell has shown */
+#endif
     while ((c = crepe_port_getc()) >= 0) {
         if (crepe_frame_feed((uint8_t)c))
             crepe_dispatch();

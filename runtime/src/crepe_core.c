@@ -93,6 +93,9 @@ static void send_hello(uint8_t seq)
 void crepe_init(void)
 {
     last_seq = 0;
+#ifdef CREPE_INIT_HOOK
+    CREPE_INIT_HOOK(); /* ESP32: the core dump's report, before the HELLO */
+#endif
     send_hello(0);
 }
 

@@ -44,6 +44,19 @@ int32_t add(int32_t a, int32_t b) { return a + b; }
 /* Restart the chip from the firmware (the shell reconnects). */
 void restart(void) { esp_restart(); }
 
+/* Try the crash report: a write to a bad address stops the board (ESP-IDF's
+ * panic handler saves a core dump to flash and restarts).  When the shell
+ * connects again it shows where and why it stopped: crash_store's line. */
+/* noipa: the constant NULL stays an argument (a store GCC sees to NULL
+ * may become a trap, reported as an illegal instruction) */
+static int __attribute__((noipa)) crash_store(volatile int *p)
+{
+    *p = 1; /* <- the report names this line */
+    return *p;
+}
+
+int crash_now(int v) { return crash_store((volatile int *)0) + v; }
+
 void board_init(void)
 {
     gpio_reset_pin(BOARD_LED_PIN);
