@@ -43,6 +43,180 @@
 #include <soc.h>
 #endif
 
+#if defined(CONFIG_CREPE_CRASH_DUMP)
+#include <zephyr/fatal.h>
+#include <zephyr/sys/reboot.h>
+#include <cmsis_core.h>
+#if defined(CONFIG_SOC_FAMILY_RPI_PICO)
+#include <pico/bootrom.h>
+#endif
+/* The crash report the shell reads by name after the board restarted
+ * (core/src/crash.rs reads the same layout): little-endian words, the
+ * magic written last, a CRC-32 over the words between magic and crc. */
+#define CREPE_DUMP_MAGIC 0x31445243u /* "CRD1" */
+#define CREPE_DUMP_STACK 64          /* words from the stack pointer */
+#define CREPE_DUMP_BOOT_MS 5000u     /* a crash before this is a boot crash */
+struct crepe_dump {
+    uint32_t magic;
+    uint32_t size;     /* sizeof(struct crepe_dump) */
+    uint32_t build_id; /* the firmware that crashed */
+    uint32_t reason;   /* origin << 16 | code: 1 = Zephyr's k_fatal reason */
+    uint32_t regs[17]; /* r0-r12, sp, lr, pc, xpsr (r4-r11: 0 unless
+                        * CONFIG_EXTRA_EXCEPTION_INFO) */
+    uint32_t fault[4]; /* CFSR, HFSR, MMFAR, BFAR (0 on ARMv6-M) */
+    uint32_t stack_len;
+    uint32_t stack[CREPE_DUMP_STACK];
+    uint32_t crc;
+};
+__noinit struct crepe_dump crepe_dump;
+extern const volatile uint32_t crepe_build_id;
+
+static uint32_t crepe_crc32(const uint8_t *p, uint32_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static uint32_t crepe_dump_crc(const struct crepe_dump *d)
+{
+    return crepe_crc32((const uint8_t *)&d->size, (uint32_t)((uintptr_t)&d->crc - (uintptr_t)&d->size));
+}
+
+/* Where the crashed code's stack was, or 0.  The esf Zephyr hands the hook
+ * is a copy on the interrupt stack (review #21 M1): a fault in thread mode
+ * (Zephyr clears the copy's IPSR) stacked its frame at PSP, which is still
+ * there in handler mode; checked against the copy's pc.  A nested fault's
+ * frame is on MSP, known only with CONFIG_EXTRA_EXCEPTION_INFO. */
+static uint32_t crepe_fault_frame(const struct arch_esf *esf)
+{
+    uint32_t f = 0;
+#if defined(CONFIG_EXTRA_EXCEPTION_INFO)
+    if (esf->basic.xpsr & 0x1FFu)
+        f = esf->extra_info.msp;
+    else
+#endif
+    if ((esf->basic.xpsr & 0x1FFu) == 0)
+        f = __get_PSP();
+    if (f < CREPE_RAM_START || f + 32u > CREPE_RAM_END || (f & 3u) != 0)
+        return 0;
+    if (((const uint32_t *)(uintptr_t)f)[6] != esf->basic.pc)
+        return 0;
+    return f;
+}
+
+/* A crash at every boot: stop where the board can be reflashed.  Halting
+ * with USB attached leaves the PC's port open on a device that never
+ * answers, and a program holding it can hang until RESET (user test,
+ * Windows; re-check L1): boards with a bootloader the runtime can enter go
+ * there instead (the port goes away, F5 uploads without a button; the
+ * bootloader may overwrite the kept report). */
+static void crepe_crash_stop(unsigned int reason)
+{
+#if defined(CONFIG_SOC_FAMILY_RPI_PICO)
+    reset_usb_boot(0, 0);
+#elif defined(CONFIG_BOARD_ARDUINO_UNO_R4)
+    R_SYSTEM->PRCR = 0xA502u; /* the DFU bootloader, as the 1200 touch does */
+    *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
+    R_SYSTEM->PRCR = 0xA500u;
+    NVIC_SystemReset();
+#endif
+    k_fatal_halt(reason);
+}
+
+/* Zephyr's fatal error hook (weak in the kernel): the report, then a restart
+ * so the shell can connect and show it */
+void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+{
+    struct crepe_dump *d = &crepe_dump;
+    uint32_t i, sp = 0;
+    /* a crash soon after boot while this firmware's report is still
+     * unread: a crash at every boot, which would restart without end
+     * (review #21 M2); keep the first report and stop, so the board can be
+     * reflashed.  A later crash replaces an unread report and restarts:
+     * a board used without the shell keeps running (re-check M1) */
+    if (k_uptime_get_32() < CREPE_DUMP_BOOT_MS && d->magic == CREPE_DUMP_MAGIC && d->size == sizeof *d &&
+        d->build_id == crepe_build_id && d->crc == crepe_dump_crc(d)) {
+        crepe_crash_stop(reason);
+    }
+    d->magic = 0;
+    d->size = sizeof *d;
+    d->build_id = crepe_build_id;
+    d->reason = (1u << 16) | (reason & 0xFFFFu);
+    for (i = 0; i < 17; i++)
+        d->regs[i] = 0;
+    if (esf) {
+        d->regs[0] = esf->basic.r0;
+        d->regs[1] = esf->basic.r1;
+        d->regs[2] = esf->basic.r2;
+        d->regs[3] = esf->basic.r3;
+        d->regs[12] = esf->basic.r12;
+        d->regs[14] = esf->basic.lr;
+        d->regs[15] = esf->basic.pc;
+        d->regs[16] = esf->basic.xpsr;
+        sp = crepe_fault_frame(esf);
+        if (sp) {
+            /* the stack before the exception: after the stacked frame (the
+             * FP part too, when EXC_RETURN says it was stacked) and the
+             * alignment word xPSR bit 9 says was added */
+            /* the FP part is known from EXC_RETURN, which only the extra
+             * info carries.  Without it (selecting it also turns on
+             * Zephyr's printed stack traces, +8 KB on the UNO R4: re-check
+             * L2) sp is 72 bytes low after an FP frame and the first 18
+             * stack words are FP registers; the call scan still works */
+            uint32_t frame = 32u;
+#if defined(CONFIG_EXTRA_EXCEPTION_INFO) && defined(CONFIG_FPU) && defined(CONFIG_FPU_SHARING)
+            if ((esf->extra_info.exc_return & (1u << 4)) == 0)
+                frame += 72u;
+#endif
+            sp += frame + ((esf->basic.xpsr & (1u << 9)) ? 4u : 0u);
+        }
+        d->regs[13] = sp;
+#if defined(CONFIG_EXTRA_EXCEPTION_INFO)
+        if (esf->extra_info.callee) {
+            const _callee_saved_t *c = esf->extra_info.callee;
+            d->regs[4] = c->v1;
+            d->regs[5] = c->v2;
+            d->regs[6] = c->v3;
+            d->regs[7] = c->v4;
+            d->regs[8] = c->v5;
+            d->regs[9] = c->v6;
+            d->regs[10] = c->v7;
+            d->regs[11] = c->v8;
+        }
+#endif
+    }
+#if defined(CONFIG_ARMV7_M_ARMV8_M_MAINLINE)
+    d->fault[0] = SCB->CFSR;
+    d->fault[1] = SCB->HFSR;
+    d->fault[2] = SCB->MMFAR;
+    d->fault[3] = SCB->BFAR;
+#else
+    d->fault[0] = d->fault[1] = d->fault[2] = d->fault[3] = 0;
+#endif
+    d->stack_len = 0;
+    if (sp >= CREPE_RAM_START && sp < CREPE_RAM_END && (sp & 3u) == 0) {
+        while (d->stack_len < CREPE_DUMP_STACK && sp + 4u <= CREPE_RAM_END) {
+            d->stack[d->stack_len++] = *(const uint32_t *)(uintptr_t)sp;
+            sp += 4u;
+        }
+    }
+    for (i = d->stack_len; i < CREPE_DUMP_STACK; i++)
+        d->stack[i] = 0;
+    d->crc = crepe_dump_crc(d);
+    d->magic = CREPE_DUMP_MAGIC;
+#ifdef CONFIG_REBOOT
+    sys_reboot(SYS_REBOOT_COLD);
+#else
+    k_fatal_halt(reason);
+#endif
+}
+#endif
+
 #if defined(CONFIG_BOARD_ARDUINO_UNO_R4) && (defined(CONFIG_USB_DEVICE_STACK_NEXT) || defined(CONFIG_USB_DEVICE_STACK))
 /* Arduino UNO R4: the RA4M1 runs at 5 V, so its USB transceiver needs the
  * chip's own 3.3 V regulator (USBMC.VDCEN), which Zephyr's USB driver

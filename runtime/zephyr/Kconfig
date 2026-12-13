@@ -32,4 +32,23 @@ config CREPE_RX_BUFFER_SIZE
 	int "Receive buffer of the link"
 	default 512
 
+config CREPE_CRASH_DUMP
+	bool "Keep a crash report for the shell"
+	default y
+	depends on CPU_CORTEX_M
+	help
+	  A fatal error (a fault, a kernel panic) saves the registers, the fault
+	  status and the top of the stack in RAM that survives a reset, then
+	  restarts the board; the shell shows where it stopped when it connects
+	  next (it reads crepe_dump with --elf).  A second crash within 5 s of
+	  boot while that report is still unread stops instead (a crash at
+	  every boot would restart without end): the RP2040 and the UNO R4 go
+	  to their bootloader, other boards halt, and a program on the PC that
+	  has the board's USB port open may then hang until RESET.
+	  CONFIG_EXTRA_EXCEPTION_INFO adds r4-r11 and the exact stack pointer
+	  after an FP frame (with FPU_SHARING; it also turns on Zephyr's printed
+	  stack traces, about 8 KB).  CREPE defines
+	  k_sys_fatal_error_handler(): turn this off if the application has
+	  its own.  Restarting needs CONFIG_REBOOT, else the board halts.
+
 endif
