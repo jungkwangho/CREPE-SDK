@@ -66,7 +66,9 @@ void restart(void) { sys_reboot(SYS_REBOOT_COLD); }
 /* The crash report: crash_now(1) writes through a bad pointer.  On
  * Cortex-M (RP2040, UNO R4; CONFIG_CREPE_CRASH_DUMP) the board restarts and
  * the shell, given the ELF (F5 does), shows the line below, the fault and
- * the calls.  The ESP32 chips stop in Zephyr's own fatal error handler. */
+ * the calls.  Zephyr on the ESP32 chips keeps no report, and there the
+ * write to this address does not fault (user test, C3): crash_now returns
+ * v.  The ESP32 crash report is in examples/esp32 and examples/esp_idf. */
 static int __attribute__((noinline)) crash_store(volatile int *p)
 {
     *p = 1; return *p; /* <- the report names this line (one line: a bus

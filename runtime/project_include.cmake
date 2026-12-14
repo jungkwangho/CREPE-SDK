@@ -33,6 +33,20 @@ function(crepe_bind)
     set(table_cpp "${src_dir}/rpc_table_cpp.cpp")
     set(stamp "${CMAKE_CURRENT_BINARY_DIR}/crepe_bind.stamp")
 
+    # the tables exist from the first configure: the glob below would else
+    # see them appear after the first build and configure everything again
+    # at the next one (user test: 8 minutes on Zephyr).  A stand-in written
+    # here also removes the stamp, so the next build binds even in a tree
+    # built before (a table deleted by hand, review #23 M1); the C++ one has
+    # crepe_bind.py's own text, kept when there is no C++ to bind (L1)
+    if(NOT EXISTS "${table}")
+        file(WRITE "${table}" "/* written by crepe bind at build time */\n")
+        file(REMOVE "${stamp}")
+    endif()
+    if(NOT EXISTS "${table_cpp}")
+        file(WRITE "${table_cpp}" "/* CREPE (components/crepe/idf/crepe_bind.py): no C++ functions to bind; crepe bind writes the C++ table here when there are */\n")
+        file(REMOVE "${stamp}")
+    endif()
     # CONFIGURE_DEPENDS: a file added or removed later is seen at the next build
     file(GLOB_RECURSE inputs CONFIGURE_DEPENDS
         "${src_dir}/*.c" "${src_dir}/*.cpp" "${src_dir}/*.cc" "${src_dir}/*.cxx"
