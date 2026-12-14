@@ -66,9 +66,10 @@ void restart(void) { sys_reboot(SYS_REBOOT_COLD); }
 /* The crash report: crash_now(1) writes through a bad pointer
  * (CONFIG_CREPE_CRASH_DUMP); the board restarts and the shell, given the
  * ELF (F5 does), shows the line below, the fault and the calls.  On the
- * ESP32 chips the address is NULL: a write to 0xF0000000 does not fault on
- * the C3 (user test).  noipa: the constant stays an argument (a store GCC
- * sees to NULL may become a trap, an illegal instruction). */
+ * ESP32 chips the address is NULL (a write to 0xF0000000 does not fault
+ * there); on the C3 only with the memory protection socs/esp32c3.conf turns
+ * on.  noipa: the constant stays an argument (a store GCC sees to NULL may
+ * become a trap, an illegal instruction). */
 #if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
 #define CRASH_ADDRESS 0u
 #else
