@@ -35,6 +35,11 @@ zephyr_library_named(crepe)
 file(GLOB crepe_srcs "${CREPE_DIR}/src/*.c")
 zephyr_library_sources(${crepe_srcs} "${CREPE_DIR}/ports/zephyr/crepe_port_zephyr.c")
 zephyr_include_directories("${CREPE_DIR}/src")
+# the crash report on Xtensa reads Zephyr's exception frame (its layout
+# depends on the CPU's options): the arch's own headers
+if(CONFIG_CREPE_CRASH_DUMP AND CONFIG_XTENSA)
+    zephyr_library_include_directories("${ZEPHYR_BASE}/arch/xtensa/include")
+endif()
 
 # The board sends crepe_build_id in HELLO: written after the link, before
 # the post-build steps make the images from the ELF (Zephyr runs

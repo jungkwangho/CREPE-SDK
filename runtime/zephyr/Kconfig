@@ -35,10 +35,11 @@ config CREPE_RX_BUFFER_SIZE
 config CREPE_CRASH_DUMP
 	bool "Keep a crash report for the shell"
 	default y
-	depends on CPU_CORTEX_M
+	depends on CPU_CORTEX_M || SOC_FAMILY_ESPRESSIF_ESP32
 	help
 	  A fatal error (a fault, a kernel panic) saves the registers, the fault
-	  status and the top of the stack in RAM that survives a reset, then
+	  status and the top of the stack (on the ESP32 chips the backtrace or
+	  the stack's code addresses) in RAM that survives a reset, then
 	  restarts the board; the shell shows where it stopped when it connects
 	  next (it reads crepe_dump with --elf).  A second crash within 5 s of
 	  boot while that report is still unread stops instead (a crash at

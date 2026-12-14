@@ -48,3 +48,17 @@ uint32_t spin(void)
     }
     return 0;
 }
+
+/* The crash report: crash_now(1) writes through a bad pointer; the board
+ * restarts and the shell, given the ELF (F5 does), shows the line below,
+ * the fault and the calls.  noipa: the address stays an argument. */
+static int __attribute__((noipa)) crash_store(volatile int *p)
+{
+    *p = 1; return *p; /* <- the report names this line (one line: a bus
+                        * fault on a write is reported at a later instruction) */
+}
+
+int crash_now(int v)
+{
+    return crash_store((volatile int *)0xF0000000u) + v;
+}

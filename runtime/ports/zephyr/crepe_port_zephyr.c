@@ -46,7 +46,14 @@
 #if defined(CONFIG_CREPE_CRASH_DUMP)
 #include <zephyr/fatal.h>
 #include <zephyr/sys/reboot.h>
+#if defined(CONFIG_CPU_CORTEX_M)
 #include <cmsis_core.h>
+#elif defined(CONFIG_XTENSA)
+#include <xtensa_asm2_context.h> /* the exception frame (arch/xtensa/include) */
+#include <xtensa/hal.h>          /* xthal_window_spill */
+#elif defined(CONFIG_RISCV)
+#include <soc/soc.h> /* SOC_IROM_LOW ... (hal_espressif) */
+#endif
 #if defined(CONFIG_SOC_FAMILY_RPI_PICO)
 #include <pico/bootrom.h>
 #endif
@@ -60,12 +67,20 @@ struct crepe_dump {
     uint32_t magic;
     uint32_t size;     /* sizeof(struct crepe_dump) */
     uint32_t build_id; /* the firmware that crashed */
-    uint32_t reason;   /* origin << 16 | code: 1 = Zephyr's k_fatal reason */
-    uint32_t regs[17]; /* r0-r12, sp, lr, pc, xpsr (r4-r11: 0 unless
-                        * CONFIG_EXTRA_EXCEPTION_INFO) */
-    uint32_t fault[4]; /* CFSR, HFSR, MMFAR, BFAR (0 on ARMv6-M) */
+    uint32_t reason;   /* origin << 16 | code: 1 = Zephyr's k_fatal reason
+                        * (Cortex-M), 2 = EXCCAUSE (Xtensa), 3 = mcause
+                        * (RISC-V), as the ESP-IDF port writes them */
+    uint32_t regs[17]; /* Cortex-M: r0-r12, sp, lr, pc, xpsr (r4-r11: 0
+                        * unless CONFIG_EXTRA_EXCEPTION_INFO); Xtensa: a2,
+                        * a3 at 2, 3, sp, a0, pc; RISC-V: a0-a7, sp, ra,
+                        * mepc, mstatus */
+    uint32_t fault[4]; /* CFSR, HFSR, MMFAR, BFAR (0 on ARMv6-M); Xtensa:
+                        * EXCCAUSE, EXCVADDR, -, Zephyr's reason + 1;
+                        * RISC-V: mcause, mtval, -, Zephyr's reason + 1 */
     uint32_t stack_len;
-    uint32_t stack[CREPE_DUMP_STACK];
+    uint32_t stack[CREPE_DUMP_STACK]; /* Cortex-M: the stack from sp;
+                        * Xtensa: the backtrace (call pcs); RISC-V: the
+                        * stack's words that point into code */
     uint32_t crc;
 };
 __noinit struct crepe_dump crepe_dump;
@@ -87,6 +102,7 @@ static uint32_t crepe_dump_crc(const struct crepe_dump *d)
     return crepe_crc32((const uint8_t *)&d->size, (uint32_t)((uintptr_t)&d->crc - (uintptr_t)&d->size));
 }
 
+#if defined(CONFIG_CPU_CORTEX_M)
 /* Where the crashed code's stack was, or 0.  The esf Zephyr hands the hook
  * is a copy on the interrupt stack (review #21 M1): a fault in thread mode
  * (Zephyr clears the copy's IPSR) stacked its frame at PSP, which is still
@@ -109,46 +125,11 @@ static uint32_t crepe_fault_frame(const struct arch_esf *esf)
     return f;
 }
 
-/* A crash at every boot: stop where the board can be reflashed.  Halting
- * with USB attached leaves the PC's port open on a device that never
- * answers, and a program holding it can hang until RESET (user test,
- * Windows; re-check L1): boards with a bootloader the runtime can enter go
- * there instead (the port goes away, F5 uploads without a button; the
- * bootloader may overwrite the kept report). */
-static void crepe_crash_stop(unsigned int reason)
+/* The registers, fault status and stack of a Cortex-M fault */
+static void crepe_dump_cpu(struct crepe_dump *d, unsigned int reason, const struct arch_esf *esf)
 {
-#if defined(CONFIG_SOC_FAMILY_RPI_PICO)
-    reset_usb_boot(0, 0);
-#elif defined(CONFIG_BOARD_ARDUINO_UNO_R4)
-    R_SYSTEM->PRCR = 0xA502u; /* the DFU bootloader, as the 1200 touch does */
-    *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
-    R_SYSTEM->PRCR = 0xA500u;
-    NVIC_SystemReset();
-#endif
-    k_fatal_halt(reason);
-}
-
-/* Zephyr's fatal error hook (weak in the kernel): the report, then a restart
- * so the shell can connect and show it */
-void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
-{
-    struct crepe_dump *d = &crepe_dump;
-    uint32_t i, sp = 0;
-    /* a crash soon after boot while this firmware's report is still
-     * unread: a crash at every boot, which would restart without end
-     * (review #21 M2); keep the first report and stop, so the board can be
-     * reflashed.  A later crash replaces an unread report and restarts:
-     * a board used without the shell keeps running (re-check M1) */
-    if (k_uptime_get_32() < CREPE_DUMP_BOOT_MS && d->magic == CREPE_DUMP_MAGIC && d->size == sizeof *d &&
-        d->build_id == crepe_build_id && d->crc == crepe_dump_crc(d)) {
-        crepe_crash_stop(reason);
-    }
-    d->magic = 0;
-    d->size = sizeof *d;
-    d->build_id = crepe_build_id;
+    uint32_t sp = 0;
     d->reason = (1u << 16) | (reason & 0xFFFFu);
-    for (i = 0; i < 17; i++)
-        d->regs[i] = 0;
     if (esf) {
         d->regs[0] = esf->basic.r0;
         d->regs[1] = esf->basic.r1;
@@ -195,18 +176,157 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
     d->fault[1] = SCB->HFSR;
     d->fault[2] = SCB->MMFAR;
     d->fault[3] = SCB->BFAR;
-#else
-    d->fault[0] = d->fault[1] = d->fault[2] = d->fault[3] = 0;
 #endif
-    d->stack_len = 0;
     if (sp >= CREPE_RAM_START && sp < CREPE_RAM_END && (sp & 3u) == 0) {
         while (d->stack_len < CREPE_DUMP_STACK && sp + 4u <= CREPE_RAM_END) {
             d->stack[d->stack_len++] = *(const uint32_t *)(uintptr_t)sp;
             sp += 4u;
         }
     }
-    for (i = d->stack_len; i < CREPE_DUMP_STACK; i++)
+}
+#elif defined(CONFIG_XTENSA)
+/* Xtensa (Zephyr on the ESP32, ESP32-S3).  The esf points at a pointer to
+ * the base save area: pc, a0, EXCCAUSE, EXCVADDR; the interrupted stack
+ * starts above it.  The backtrace is read as Zephyr's own
+ * (xtensa_backtrace.c): below each frame's sp the base save area holds
+ * the caller's a0 and sp, once the register windows are spilled (Zephyr
+ * does not spill on entry). */
+static uint32_t crepe_xt_code(uint32_t a)
+{
+    /* a return address: the window increment in the top two bits */
+    return (a & 0x3FFFFFFFu) | 0x40000000u;
+}
+
+static void crepe_dump_cpu(struct crepe_dump *d, unsigned int reason, const struct arch_esf *esf)
+{
+    const _xtensa_irq_bsa_t *bsa;
+    uint32_t sp, next;
+    d->reason = 2u << 16;
+    d->fault[3] = reason + 1u; /* Zephyr's reason (review #26 L2) */
+    /* esf itself may be wild: Zephyr passes an invalid one on too
+     * (review #26 L1) */
+    if (!esf || (uint32_t)(uintptr_t)esf < CREPE_RAM_START || (uint32_t)(uintptr_t)esf + 4u > CREPE_RAM_END ||
+        ((uintptr_t)esf & 3u) != 0)
+        return;
+    bsa = *(const _xtensa_irq_bsa_t *const *)esf;
+    if ((uint32_t)(uintptr_t)bsa < CREPE_RAM_START || (uint32_t)(uintptr_t)bsa + sizeof *bsa > CREPE_RAM_END)
+        return;
+    d->reason |= bsa->exccause & 0xFFFFu;
+    d->fault[0] = bsa->exccause;
+    d->fault[1] = bsa->excvaddr;
+    d->regs[2] = bsa->a2;
+    d->regs[3] = bsa->a3;
+    d->regs[15] = bsa->pc;
+    d->regs[14] = bsa->a0 ? crepe_xt_code(bsa->a0) : 0;
+    sp = (uint32_t)(uintptr_t)bsa + sizeof *bsa;
+    d->regs[1] = d->regs[13] = sp;
+    xthal_window_spill();
+    /* entries as ESP-IDF gives them: the call instruction (address - 3);
+     * the first is a0's, which the shell shows as a0 */
+    next = bsa->a0;
+    while (next && d->stack_len < CREPE_DUMP_STACK && sp >= CREPE_RAM_START + 16u && sp <= CREPE_RAM_END &&
+           (sp & 3u) == 0) {
+        const uint32_t *save = (const uint32_t *)(uintptr_t)sp;
+        uint32_t up = save[-3];
+        d->stack[d->stack_len++] = crepe_xt_code(next) - 3u;
+        next = save[-4];
+        if (up <= sp)
+            break; /* a caller's frame is above */
+        sp = up;
+    }
+}
+#elif defined(CONFIG_RISCV)
+/* RISC-V (Zephyr on the ESP32-C3, C6, H2).  The esf is on the crashed
+ * code's stack, which goes on above it (with CONFIG_USERSPACE it keeps
+ * sp); mcause and mtval are still the exception's.  The stack's words
+ * that point into code (the return addresses among them, which the shell
+ * picks by the call before each), as the ESP-IDF port keeps them. */
+static void crepe_dump_cpu(struct crepe_dump *d, unsigned int reason, const struct arch_esf *esf)
+{
+    uint32_t mcause, mtval, sp, w;
+    __asm__ volatile("csrr %0, mcause" : "=r"(mcause));
+    __asm__ volatile("csrr %0, mtval" : "=r"(mtval));
+    d->reason = (3u << 16) | (mcause & 0xFFFFu);
+    d->fault[0] = mcause;
+    d->fault[1] = mtval;
+    d->fault[3] = reason + 1u; /* Zephyr's reason (review #26 L2) */
+    if (!esf)
+        return;
+    d->regs[0] = esf->a0;
+    d->regs[1] = esf->a1;
+    d->regs[2] = esf->a2;
+    d->regs[3] = esf->a3;
+    d->regs[4] = esf->a4;
+    d->regs[5] = esf->a5;
+#if !defined(CONFIG_RISCV_ISA_RV32E)
+    d->regs[6] = esf->a6;
+    d->regs[7] = esf->a7;
+#endif
+    d->regs[14] = esf->ra;
+    d->regs[15] = esf->mepc;
+    d->regs[16] = esf->mstatus;
+#if defined(CONFIG_USERSPACE)
+    sp = esf->sp;
+#else
+    sp = (uint32_t)(uintptr_t)esf + sizeof *esf;
+#endif
+    d->regs[13] = sp;
+    /* a few KB of stack, stopping at the end of RAM */
+    for (uint32_t k = 0; k < 1024u && d->stack_len < CREPE_DUMP_STACK; k++, sp += 4u) {
+        if (sp < CREPE_RAM_START || sp + 4u > CREPE_RAM_END || (sp & 3u) != 0)
+            break;
+        w = *(const uint32_t *)(uintptr_t)sp;
+        if ((w & 1u) == 0 && ((w >= SOC_IROM_LOW && w < SOC_IROM_HIGH) || (w >= SOC_IRAM_LOW && w < SOC_IRAM_HIGH)))
+            d->stack[d->stack_len++] = w;
+    }
+}
+#endif
+
+/* A crash at every boot: stop where the board can be reflashed.  Halting
+ * with USB attached leaves the PC's port open on a device that never
+ * answers, and a program holding it can hang until RESET (user test,
+ * Windows; re-check L1): boards with a bootloader the runtime can enter go
+ * there instead (the port goes away, F5 uploads without a button; the
+ * bootloader may overwrite the kept report). */
+static void crepe_crash_stop(unsigned int reason)
+{
+#if defined(CONFIG_SOC_FAMILY_RPI_PICO)
+    reset_usb_boot(0, 0);
+#elif defined(CONFIG_BOARD_ARDUINO_UNO_R4)
+    R_SYSTEM->PRCR = 0xA502u; /* the DFU bootloader, as the 1200 touch does */
+    *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
+    R_SYSTEM->PRCR = 0xA500u;
+    NVIC_SystemReset();
+#endif
+    k_fatal_halt(reason);
+}
+
+/* Zephyr's fatal error hook (weak in the kernel): the report, then a restart
+ * so the shell can connect and show it */
+void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+{
+    struct crepe_dump *d = &crepe_dump;
+    uint32_t i;
+    /* a crash soon after boot while this firmware's report is still
+     * unread: a crash at every boot, which would restart without end
+     * (review #21 M2); keep the first report and stop, so the board can be
+     * reflashed.  A later crash replaces an unread report and restarts:
+     * a board used without the shell keeps running (re-check M1) */
+    if (k_uptime_get_32() < CREPE_DUMP_BOOT_MS && d->magic == CREPE_DUMP_MAGIC && d->size == sizeof *d &&
+        d->build_id == crepe_build_id && d->crc == crepe_dump_crc(d)) {
+        crepe_crash_stop(reason);
+    }
+    d->magic = 0;
+    d->size = sizeof *d;
+    d->build_id = crepe_build_id;
+    for (i = 0; i < 17; i++)
+        d->regs[i] = 0;
+    for (i = 0; i < 4; i++)
+        d->fault[i] = 0;
+    for (i = 0; i < CREPE_DUMP_STACK; i++)
         d->stack[i] = 0;
+    d->stack_len = 0;
+    crepe_dump_cpu(d, reason, esf);
     d->crc = crepe_dump_crc(d);
     d->magic = CREPE_DUMP_MAGIC;
 #ifdef CONFIG_REBOOT

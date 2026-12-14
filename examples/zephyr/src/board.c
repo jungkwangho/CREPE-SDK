@@ -63,13 +63,18 @@ void log_burst(uint8_t n)
 /* Restart the chip from the firmware (the shell reconnects). */
 void restart(void) { sys_reboot(SYS_REBOOT_COLD); }
 
-/* The crash report: crash_now(1) writes through a bad pointer.  On
- * Cortex-M (RP2040, UNO R4; CONFIG_CREPE_CRASH_DUMP) the board restarts and
- * the shell, given the ELF (F5 does), shows the line below, the fault and
- * the calls.  Zephyr on the ESP32 chips keeps no report, and there the
- * write to this address does not fault (user test, C3): crash_now returns
- * v.  The ESP32 crash report is in examples/esp32 and examples/esp_idf. */
-static int __attribute__((noinline)) crash_store(volatile int *p)
+/* The crash report: crash_now(1) writes through a bad pointer
+ * (CONFIG_CREPE_CRASH_DUMP); the board restarts and the shell, given the
+ * ELF (F5 does), shows the line below, the fault and the calls.  On the
+ * ESP32 chips the address is NULL: a write to 0xF0000000 does not fault on
+ * the C3 (user test).  noipa: the constant stays an argument (a store GCC
+ * sees to NULL may become a trap, an illegal instruction). */
+#if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
+#define CRASH_ADDRESS 0u
+#else
+#define CRASH_ADDRESS 0xF0000000u
+#endif
+static int __attribute__((noipa)) crash_store(volatile int *p)
 {
     *p = 1; return *p; /* <- the report names this line (one line: a bus
                         * fault on a write is reported at a later instruction) */
@@ -77,7 +82,7 @@ static int __attribute__((noinline)) crash_store(volatile int *p)
 
 int crash_now(int v)
 {
-    return crash_store((volatile int *)0xF0000000u) + v;
+    return crash_store((volatile int *)CRASH_ADDRESS) + v;
 }
 
 void board_init(void)

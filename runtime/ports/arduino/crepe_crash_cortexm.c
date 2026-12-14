@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * The crash report on Arduino Cortex-M boards without an OS: the RP2040
+ * with the Arduino-Pico core, the UNO R4 (CREPE_CRASH_CORTEXM in
+ * crepe_config.h).  A hard fault saves the registers, the fault status and
+ * the top of the stack in RAM the startup code leaves alone, then restarts
+ * the board; the shell reads crepe_dump by name (with the ELF) when it
+ * connects next and shows where and why it stopped.  The record is the one
+ * the Zephyr port writes (core/src/crash.rs), origin 4: the code is the
+ * exception number (3: a hard fault; the configurable faults escalate to it
+ * unless the application enables them).
+ *
+ * The core's own handler is replaced: HardFault_Handler is weak on the
+ * UNO R4 Minima (FSP) and isr_hardfault on the Arduino-Pico core.  The
+ * UNO R4 WiFi defines its own (cm_backtrace, BACKTRACE_SUPPORT) and the
+ * Mbed RP2040 core too: no report there.  -DCREPE_NO_CRASH_DUMP: off.
+ */
+#include "crepe.h"
+
+#if CREPE_ENABLED && defined(CREPE_CRASH_CORTEXM)
+#include <stdint.h>
+#if defined(CREPE_PORT_RP2040)
+#include <pico/bootrom.h>
+#define CREPE_NOINIT __attribute__((section(".uninitialized_data.crepe_dump")))
+#else
+#include "bsp_api.h"
+#define CREPE_NOINIT __attribute__((section(".noinit.crepe_dump")))
+#endif
+
+#define CREPE_DUMP_MAGIC 0x31445243u /* "CRD1" */
+#define CREPE_DUMP_STACK 64
+#define CREPE_DUMP_BOOT_MS 5000u
+struct crepe_dump {
+    uint32_t magic;
+    uint32_t size;
+    uint32_t build_id;
+    uint32_t reason;   /* 4 << 16 | the exception number */
+    uint32_t regs[17]; /* r0-r12, sp, lr, pc, xpsr */
+    uint32_t fault[4]; /* CFSR, HFSR, MMFAR, BFAR (0 on ARMv6-M) */
+    uint32_t stack_len;
+    uint32_t stack[CREPE_DUMP_STACK];
+    uint32_t crc;
+};
+CREPE_NOINIT struct crepe_dump crepe_dump;
+extern const volatile uint32_t crepe_build_id;
+unsigned long millis(void);
+
+static uint32_t crepe_dump_crc(const struct crepe_dump *d)
+{
+    const uint8_t *p = (const uint8_t *)&d->size;
+    uint32_t n = (uint32_t)((uintptr_t)&d->crc - (uintptr_t)&d->size), c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static int crepe_in_ram(uint32_t a, uint32_t n)
+{
+    return a >= CREPE_RAM_START && a + n <= CREPE_RAM_END && (a & 3u) == 0;
+}
+
+__attribute__((noreturn)) static void crepe_reset(void)
+{
+    __asm__ volatile("dsb" ::: "memory");
+    *(volatile uint32_t *)0xE000ED0Cu = 0x05FA0004u; /* AIRCR: SYSRESETREQ */
+    __asm__ volatile("dsb" ::: "memory");
+    for (;;) {
+    }
+}
+
+/* A crash at every boot: stop where the board can be reflashed (the
+ * Zephyr port does the same): the bootloader, which F5 uploads to */
+static void crepe_crash_stop(void)
+{
+#if defined(CREPE_PORT_RP2040)
+    reset_usb_boot(0, 0);
+#else
+    R_SYSTEM->PRCR = 0xA502u; /* the DFU bootloader, as the 1200 touch does */
+    *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
+    R_SYSTEM->PRCR = 0xA500u;
+    crepe_reset();
+#endif
+}
+
+/* frame: what the CPU stacked (r0-r3, r12, lr, pc, xpsr); callee: r8-r11,
+ * r4-r7 as the entry below pushed them */
+__attribute__((used, noreturn)) void crepe_cortexm_fault(const uint32_t *frame, uint32_t exc_return,
+                                                         const uint32_t *callee)
+{
+    struct crepe_dump *d = &crepe_dump;
+    uint32_t i, ipsr, sp = 0;
+    if (millis() < CREPE_DUMP_BOOT_MS && d->magic == CREPE_DUMP_MAGIC && d->size == sizeof *d &&
+        d->build_id == crepe_build_id && d->crc == crepe_dump_crc(d))
+        crepe_crash_stop();
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    d->magic = 0;
+    d->size = sizeof *d;
+    d->build_id = crepe_build_id;
+    d->reason = (4u << 16) | (ipsr & 0x1FFu);
+    for (i = 0; i < 4; i++) {
+        d->regs[4 + i] = callee[4 + i];
+        d->regs[8 + i] = callee[i];
+        d->fault[i] = 0;
+    }
+    d->regs[13] = 0;
+    d->stack_len = 0;
+    if (crepe_in_ram((uint32_t)(uintptr_t)frame, 32u)) {
+        for (i = 0; i < 4; i++)
+            d->regs[i] = frame[i];
+        d->regs[12] = frame[4];
+        d->regs[14] = frame[5];
+        d->regs[15] = frame[6];
+        d->regs[16] = frame[7];
+        /* the stack before the exception: after the frame, its FP part
+         * (EXC_RETURN bit 4 clear) and the alignment word (xPSR bit 9) */
+        sp = (uint32_t)(uintptr_t)frame + 32u + ((exc_return & (1u << 4)) ? 0u : 72u) +
+             ((frame[7] & (1u << 9)) ? 4u : 0u);
+        d->regs[13] = sp;
+        while (d->stack_len < CREPE_DUMP_STACK && crepe_in_ram(sp, 4u)) {
+            d->stack[d->stack_len++] = *(const uint32_t *)(uintptr_t)sp;
+            sp += 4u;
+        }
+    } else {
+        for (i = 0; i < 4; i++)
+            d->regs[i] = 0;
+        d->regs[12] = d->regs[14] = d->regs[15] = d->regs[16] = 0;
+    }
+    for (i = d->stack_len; i < CREPE_DUMP_STACK; i++)
+        d->stack[i] = 0;
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__)
+    d->fault[0] = *(volatile uint32_t *)0xE000ED28u; /* CFSR */
+    d->fault[1] = *(volatile uint32_t *)0xE000ED2Cu; /* HFSR */
+    d->fault[2] = *(volatile uint32_t *)0xE000ED34u; /* MMFAR */
+    d->fault[3] = *(volatile uint32_t *)0xE000ED38u; /* BFAR */
+#endif
+    d->crc = crepe_dump_crc(d);
+    d->magic = CREPE_DUMP_MAGIC;
+    crepe_reset();
+}
+
+/* The entry: the frame from the stack EXC_RETURN names, r4-r11 pushed
+ * (ARMv6-M: through the low registers) */
+#if defined(CREPE_PORT_RP2040)
+#define CREPE_HARDFAULT isr_hardfault
+#else
+#define CREPE_HARDFAULT HardFault_Handler
+#endif
+__attribute__((naked)) void CREPE_HARDFAULT(void)
+{
+    __asm__ volatile(
+        "movs r0, #4          \n"
+        "mov r1, lr           \n"
+        "tst r0, r1           \n"
+        "beq 1f               \n"
+        "mrs r0, psp          \n"
+        "b 2f                 \n"
+        "1: mrs r0, msp       \n"
+        "2: push {r4-r7}      \n"
+        "mov r4, r8           \n"
+        "mov r5, r9           \n"
+        "mov r6, r10          \n"
+        "mov r7, r11          \n"
+        "push {r4-r7}         \n"
+        "mov r2, sp           \n"
+        "ldr r3, =crepe_cortexm_fault \n"
+        "bx r3                \n"
+        ".ltorg               \n");
+}
+#endif

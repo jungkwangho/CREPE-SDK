@@ -213,9 +213,14 @@ typedef uint8_t crepe_irq_t;
 extern "C" {
 #endif
 #if defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
+/* on the ESP32 the no-init RAM (thread stacks, the crash report) comes
+ * after the heap's end (__dram_noinit_end, which the C3 does not define) */
 extern char _data_start[], _heap_sentry[];
+extern char __dram_noinit_end[] __attribute__((weak));
 #define CREPE_RAM_START_ ((uint32_t)(uintptr_t)_data_start)
-#define CREPE_RAM_END_ ((uint32_t)(uintptr_t)_heap_sentry)
+#define CREPE_RAM_END_                                                                                       \
+    ((uint32_t)(uintptr_t)__dram_noinit_end > (uint32_t)(uintptr_t)_heap_sentry ? (uint32_t)(uintptr_t)__dram_noinit_end \
+                                                                             : (uint32_t)(uintptr_t)_heap_sentry)
 #else
 /* from the image's first RAM byte (.data): __kernel_ram_start comes after
  * it on Cortex-M, which left the globals out (user test, RP2040) */
@@ -312,6 +317,14 @@ static inline uint32_t crepe_irq_save_(void) { uint32_t s; __asm__ __volatile__(
 #define CREPE_IRQ_SAVE(s) do { (s) = crepe_irq_save_(); } while (0)
 #define CREPE_IRQ_RESTORE(s) do { __asm__ __volatile__("msr primask, %0" :: "r"(s) : "memory"); } while (0)
 typedef uint32_t crepe_irq_t;
+/* the crash report from a hard fault (ports/arduino/crepe_crash_cortexm.c):
+ * the Arduino-Pico core and the UNO R4 Minima, whose fault handlers are
+ * weak; the Mbed core and the UNO R4 WiFi (cm_backtrace) have their own.
+ * -DCREPE_NO_CRASH_DUMP: off */
+#if !defined(CREPE_NO_CRASH_DUMP) && ((defined(CREPE_PORT_RP2040) && defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)) || \
+                                      (defined(CREPE_PORT_RENESAS) && !defined(BACKTRACE_SUPPORT)))
+#define CREPE_CRASH_CORTEXM 1
+#endif
 
 #elif defined(CREPE_PORT_GENERIC)
 /* -D CREPE_RAM_START=0x20000000 -D CREPE_RAM_END=0x20010000 turns on

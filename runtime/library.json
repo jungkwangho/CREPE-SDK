@@ -30,6 +30,7 @@
     "srcFilter": [
       "+<src/*.c>",
       "+<ports/arduino/*.cpp>",
+      "+<ports/arduino/*.c>",
       "+<ports/stm32/*.c>",
       "+<ports/espidf/*.c>"
     ],
