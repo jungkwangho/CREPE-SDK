@@ -79,7 +79,8 @@ int crash_now(int v)
 /* crepe_log from an interrupt (the send queue, docs/protocol.md 5.7): a
  * repeating timer whose callback runs in the timer interrupt logs `count`
  * lines every `period_ms`; crepe_poll() sends them.  irq_log_stop() ends it.
- * Too fast for the link (e.g. period_ms 1): the shell says how many dropped. */
+ * Too fast for the link (e.g. period_ms 1): the shell says how many dropped.
+ * Each tick also traces its number (CREPE_TRACE: a [trace] line). */
 #include <stdio.h>
 #include "crepe.h"
 static repeating_timer_t irq_timer;
@@ -96,6 +97,7 @@ static bool irq_tick(repeating_timer_t *t)
         return false;
     }
     irq_left--;
+    CREPE_TRACE("irq.seq", irq_seq);
     n = snprintf(line, sizeof line, "irq %lu", (unsigned long)irq_seq++);
     crepe_log(line, (uint16_t)n);
     return true;

@@ -13,6 +13,7 @@ extern "C" void board_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
     pixel.setPixelColor(0, pixel.Color(r, g, b));
     pixel.show();
+    CREPE_TRACE("rgb.brightness", (r + g + b) / 3.0f); /* a [trace] line in the shell */
 }
 
 void setup()

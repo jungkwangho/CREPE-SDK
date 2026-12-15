@@ -114,6 +114,11 @@ static volatile uint16_t qt;     /* the oldest record */
 static volatile uint16_t qn;     /* records in the queue */
 static volatile uint16_t lost;   /* frames dropped since the last LOST (stops at 65535) */
 static volatile uint8_t owned;   /* a sender owns the transmitter */
+#if CREPE_TRACE_ENABLED
+static volatile uint8_t trace_on;
+static volatile uint32_t trace_n;       /* traces taken since turned on */
+static volatile uint32_t trace_dropped; /* of those, not queued */
+#endif
 
 void crepe_txq_init(void)
 {
@@ -127,20 +132,19 @@ void crepe_txq_init(void)
 #endif
     /* what was queued before (a crepe_init again) is not sent */
     LOCK(s);
+#if CREPE_TRACE_ENABLED
+    trace_on = 0; /* until the PC turns them on */
+#endif
     qh = qt = qn = 0;
     lost = 0;
     owned = 0;
     UNLOCK(s);
 }
 
-uint8_t TXQ_IRAM crepe_txq_put(uint8_t type, const uint8_t *p, crepe_len_t n)
+/* A record into the queue; the caller holds the lock.  0: no room. */
+static uint8_t TXQ_IRAM put_locked(uint8_t type, const uint8_t *p, crepe_len_t n)
 {
     uint16_t need = (uint16_t)(n + 2), at = 0;
-    uint8_t ok = 1;
-    txq_irq_t s;
-    if (core1_refused())
-        return 0;
-    LOCK(s);
     /* empty: from the start, so any record that fits the buffer fits (no
      * record is out while qn is 0: the drain lowers it after the send) */
     if (qn == 0)
@@ -153,22 +157,31 @@ uint8_t TXQ_IRAM crepe_txq_put(uint8_t type, const uint8_t *p, crepe_len_t n)
                 q[qh] = 0;                    /* the rest of the buffer is skipped */
             at = 0;
         } else {
-            ok = 0;
+            return 0;
         }
     } else if (qt - qh >= need) {         /* free: [qh, qt) */
         at = qh;
     } else {
-        ok = 0;
+        return 0;
     }
-    if (ok) {
-        q[at] = type;
-        q[at + 1] = (uint8_t)n;
-        memcpy(q + at + 2, p, n);
-        qh = (uint16_t)(at + need);
-        qn++;
-    } else if (lost != 0xFFFF) {
-        lost++;
-    }
+    q[at] = type;
+    q[at + 1] = (uint8_t)n;
+    memcpy(q + at + 2, p, n);
+    qh = (uint16_t)(at + need);
+    qn++;
+    return 1;
+}
+
+uint8_t TXQ_IRAM crepe_txq_put(uint8_t type, const uint8_t *p, crepe_len_t n)
+{
+    uint8_t ok;
+    txq_irq_t s;
+    if (core1_refused())
+        return 0;
+    LOCK(s);
+    ok = put_locked(type, p, n);
+    if (!ok && type == CREPE_T_LOG && lost != 0xFFFF)
+        lost++; /* LOST is about log output; the sampler counts its own (review #39 L2) */
     UNLOCK(s);
     return ok;
 }
@@ -259,20 +272,96 @@ void crepe_txq_poll(void)
         crepe_tx_end();
 }
 
+
+/* A frame from a task goes out now, after what an interrupt queued (begin) -
+ * also while a call runs (BUSY), when crepe_poll() does not (review #37 point
+ * 2); from an interrupt, or while another task sends, it is queued and goes
+ * later, in order.  0: dropped (the queue was full). */
+static uint8_t TXQ_IRAM txq_send(uint8_t type, const uint8_t *p, crepe_len_t n)
+{
+    if (CREPE_IN_ISR() || !crepe_tx_begin(0))
+        return crepe_txq_put(type, p, n);
+    crepe_frame_out(p, n, 0, type);
+    crepe_tx_end();
+    return 1;
+}
+
 void TXQ_IRAM crepe_txq_log(const uint8_t *text, crepe_len_t len)
 {
     if (core1_refused())
         return;
-    /* an interrupt, or another task sending: later, in order */
-    if (CREPE_IN_ISR() || !crepe_tx_begin(0)) {
-        (void)crepe_txq_put(CREPE_T_LOG, text, len);
-        return;
-    }
-    /* a task: what an interrupt queued goes first (begin), then this, now -
-     * also while a call runs (BUSY), when crepe_poll() does not (review #37
-     * point 2) */
-    crepe_frame_out(text, len, 0, CREPE_T_LOG);
-    crepe_tx_end();
+    (void)txq_send(CREPE_T_LOG, text, len);
 }
+
+#if CREPE_TRACE_ENABLED
+
+void crepe_trace_ctl(uint8_t on, uint32_t *taken, uint32_t *dropped)
+{
+    txq_irq_t s;
+    LOCK(s);
+    if (on) {
+        trace_n = 0;
+        trace_dropped = 0;
+    }
+    trace_on = on;
+    if (taken)
+        *taken = trace_n;
+    if (dropped)
+        *dropped = trace_dropped;
+    UNLOCK(s);
+}
+
+/* TRACE: n u16 (the trace's number: a gap is a dropped one), ts_us u32,
+ * kind u8, the value (4 or 8 bytes, little-endian), name_len u8, the name */
+static void trace_put(const char *name, uint8_t kind, const void *v, uint8_t size)
+{
+    uint8_t rec[16 + CREPE_TRACE_NAME];
+    uint8_t len = 0, i, ok;
+    uint32_t n, ts;
+    txq_irq_t s;
+    if (!trace_on || !name || core1_refused())
+        return;
+    while (len < CREPE_TRACE_NAME && name[len])
+        len++;
+    rec[6] = kind;
+    memcpy(rec + 7, v, size); /* every target is little-endian */
+    rec[7 + size] = len;
+    memcpy(rec + 8 + size, name, len);
+    /* the number, the time and the place in the queue under one lock: the
+     * frames go out in the order of their numbers and times, whoever traces
+     * (review #42 M1) */
+    LOCK(s);
+    n = trace_n++;
+    ts = crepe_micros();
+    rec[0] = (uint8_t)n;
+    rec[1] = (uint8_t)(n >> 8);
+    for (i = 0; i < 4; i++)
+        rec[2 + i] = (uint8_t)(ts >> (8 * i));
+    ok = put_locked(CREPE_T_TRACE, rec, (crepe_len_t)(8 + size + len));
+    if (!ok)
+        trace_dropped++;
+    UNLOCK(s);
+    /* a task sends it now (with what was queued before it), also while a call
+     * runs; an interrupt, or a task while another sends, leaves it queued */
+    if (ok && !CREPE_IN_ISR() && crepe_tx_begin(0))
+        crepe_tx_end();
+}
+
+/* Not for interrupts that run with the flash cache off (ESP32
+ * ESP_INTR_FLAG_IRAM): the name, crepe_micros() and these are in flash. */
+void crepe_trace_i32(const char *name, int32_t v) { trace_put(name, 0, &v, 4); }
+void crepe_trace_u32(const char *name, uint32_t v) { trace_put(name, 1, &v, 4); }
+void crepe_trace_f32(const char *name, float v) { trace_put(name, 2, &v, 4); }
+void crepe_trace_i64(const char *name, int64_t v) { trace_put(name, 3, &v, 8); }
+void crepe_trace_u64(const char *name, uint64_t v) { trace_put(name, 4, &v, 8); }
+void crepe_trace_f64(const char *name, double v)
+{
+#if defined(__SIZEOF_DOUBLE__) && __SIZEOF_DOUBLE__ == 4
+    trace_put(name, 2, &v, 4); /* AVR: double is a float */
+#else
+    trace_put(name, 5, &v, 8);
+#endif
+}
+#endif
 
 #endif /* CREPE_ENABLED && CREPE_TXQ */

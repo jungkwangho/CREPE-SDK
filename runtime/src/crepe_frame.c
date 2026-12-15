@@ -235,6 +235,9 @@ void crepe_poll(void)
 #ifdef CREPE_POLL_HOOK
     CREPE_POLL_HOOK(); /* ESP32, UNO R4: drop the copy of the report the shell has shown */
 #endif
+#if CREPE_SAMPLE
+    crepe_sample_poll(); /* a sample when its time has come; batches to the queue */
+#endif
 #if CREPE_TXQ
     crepe_txq_poll(); /* what interrupts and other tasks queued */
 #endif

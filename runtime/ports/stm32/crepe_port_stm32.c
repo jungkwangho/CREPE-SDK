@@ -67,12 +67,18 @@ void crepe_port_flush(void) {}
 
 uint32_t crepe_micros(void)
 {
-    uint32_t c = DWT->CYCCNT;
+    /* with interrupts held off: CREPE_TRACE calls it from interrupts too */
+    crepe_irq_t s;
+    uint32_t c, us;
+    CREPE_IRQ_SAVE(s);
+    c = DWT->CYCCNT;
     rem_cyc += c - last_cyc;         /* exact across one CYCCNT wrap */
     last_cyc = c;
     now_us += rem_cyc / cycles_per_us;
     rem_cyc %= cycles_per_us;
-    return now_us;
+    us = now_us;
+    CREPE_IRQ_RESTORE(s);
+    return us;
 }
 
 #endif

@@ -18,4 +18,6 @@ struct sensor {
     point_t pos;
 };
 
+void trace_steps(uint8_t n);
+
 #endif

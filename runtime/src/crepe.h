@@ -19,7 +19,9 @@ enum {
     CREPE_T_STREAM = 0x20, CREPE_T_DATA = 0x21,
     CREPE_T_ALLOC = 0x30, CREPE_T_FREE = 0x31,
     CREPE_T_MEM_READ = 0x40, CREPE_T_MEM_WRITE = 0x41,
-    CREPE_T_REG_RANGES = 0x42, CREPE_T_REG_READ = 0x43, CREPE_T_REG_WRITE = 0x44
+    CREPE_T_REG_RANGES = 0x42, CREPE_T_REG_READ = 0x43, CREPE_T_REG_WRITE = 0x44,
+    CREPE_T_SAMPLE_START = 0x50, CREPE_T_SAMPLE_STOP = 0x51, CREPE_T_SAMPLES = 0x52,
+    CREPE_T_TRACE = 0x53, CREPE_T_TRACE_CTL = 0x54
 };
 
 enum {
@@ -33,7 +35,8 @@ enum {
 enum {
     CREPE_F_ARENA = 1u << 0, CREPE_F_STREAM = 1u << 1, CREPE_F_LOG = 1u << 2,
     CREPE_F_RETAIN = 1u << 3, CREPE_F_MEM = 1u << 4, CREPE_F_I64 = 1u << 5,
-    CREPE_F_WDT = 1u << 6, CREPE_F_USB_RESET = 1u << 7, CREPE_F_REG = 1u << 8
+    CREPE_F_WDT = 1u << 6, CREPE_F_USB_RESET = 1u << 7, CREPE_F_REG = 1u << 8,
+    CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10
 };
 
 #if CREPE_ENABLED
@@ -50,6 +53,19 @@ void crepe_poll(void);
 void crepe_log(const char *text, uint16_t len);
 #else
 static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
+#endif
+
+#if CREPE_TRACE_ENABLED
+/* Use CREPE_TRACE(name, value) (below), which picks one by the value's type.
+ * From any task or interrupt; nothing is sent until the PC turns traces on. */
+void crepe_trace_i32(const char *name, int32_t v);
+void crepe_trace_u32(const char *name, uint32_t v);
+void crepe_trace_i64(const char *name, int64_t v);
+void crepe_trace_u64(const char *name, uint64_t v);
+void crepe_trace_f32(const char *name, float v);
+void crepe_trace_f64(const char *name, double v);
+/* TRACE_CTL (crepe_core.c): on or off; the counts since it was turned on */
+void crepe_trace_ctl(uint8_t on, uint32_t *taken, uint32_t *dropped);
 #endif
 
 #if defined(ARDUINO)
@@ -101,6 +117,9 @@ void crepe_tx_end(void);
 void crepe_txq_poll(void);
 void crepe_txq_log(const uint8_t *text, crepe_len_t len);
 #endif
+#if CREPE_SAMPLE
+void crepe_sample_poll(void); /* crepe_poll() calls it */
+#endif
 uint16_t crepe_crc16(const uint8_t *p, crepe_len_t n);
 /* Run the frame currently in crepe_buf. */
 void crepe_dispatch(void);
@@ -121,5 +140,60 @@ static inline void crepe_start(uint32_t baud) { (void)baud; }
 
 #ifdef __cplusplus
 }
+#endif
+
+/* CREPE_TRACE("motor.rpm", rpm): the value (an integer or a floating-point
+ * number) with its name and the time, shown by the shell as a [trace] line.
+ * From any task or interrupt (not ESP32 ESP_INTR_FLAG_IRAM ones: the code and
+ * the name are in flash).  While a shell has traces on, a task's trace is sent
+ * before it returns (about 3 ms for a 30-byte frame at 115200 baud), so the
+ * firmware's timing differs with and without a shell listening.  Off
+ * (CREPE_TRACE_ENABLED 0, a release build): the value is not evaluated.
+ * C++: overloads, declared outside extern "C" (include crepe.h outside your
+ * own extern "C" block).  C11: _Generic.  Before C11: every value as int64,
+ * so a float loses its fraction; call crepe_trace_f32/f64 for those. */
+#if CREPE_ENABLED && CREPE_TRACE_ENABLED
+#include <limits.h>
+#if LONG_MAX > 2147483647L
+#define crepe_trace_long_ crepe_trace_i64
+#define crepe_trace_ulong_ crepe_trace_u64
+#else
+#define crepe_trace_long_(n, v) crepe_trace_i32((n), (int32_t)(v))
+#define crepe_trace_ulong_(n, v) crepe_trace_u32((n), (uint32_t)(v))
+#endif
+#ifdef __cplusplus
+static inline void crepe_trace_(const char *n, signed char v) { crepe_trace_i32(n, v); }
+static inline void crepe_trace_(const char *n, unsigned char v) { crepe_trace_u32(n, v); }
+static inline void crepe_trace_(const char *n, char v) { crepe_trace_i32(n, v); }
+static inline void crepe_trace_(const char *n, bool v) { crepe_trace_u32(n, v); }
+static inline void crepe_trace_(const char *n, short v) { crepe_trace_i32(n, v); }
+static inline void crepe_trace_(const char *n, unsigned short v) { crepe_trace_u32(n, v); }
+static inline void crepe_trace_(const char *n, int v) { crepe_trace_i32(n, (int32_t)v); }
+static inline void crepe_trace_(const char *n, unsigned v) { crepe_trace_u32(n, (uint32_t)v); }
+static inline void crepe_trace_(const char *n, long v) { crepe_trace_long_(n, v); }
+static inline void crepe_trace_(const char *n, unsigned long v) { crepe_trace_ulong_(n, v); }
+static inline void crepe_trace_(const char *n, long long v) { crepe_trace_i64(n, v); }
+static inline void crepe_trace_(const char *n, unsigned long long v) { crepe_trace_u64(n, v); }
+static inline void crepe_trace_(const char *n, float v) { crepe_trace_f32(n, v); }
+static inline void crepe_trace_(const char *n, double v) { crepe_trace_f64(n, v); }
+static inline void crepe_trace_(const char *n, long double v) { crepe_trace_f64(n, (double)v); }
+#define CREPE_TRACE(name, v) crepe_trace_((name), (v))
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+static inline void crepe_trace_l_(const char *n, long v) { crepe_trace_long_(n, v); }
+static inline void crepe_trace_ul_(const char *n, unsigned long v) { crepe_trace_ulong_(n, v); }
+static inline void crepe_trace_ld_(const char *n, long double v) { crepe_trace_f64(n, (double)v); }
+/* (v) + 0: qualifiers gone on every compiler (a volatile float stays a
+ * float), and the small integer types become int (review #42 L4) */
+#define CREPE_TRACE(name, v) _Generic((v) + 0, \
+    unsigned int: crepe_trace_u32, unsigned long: crepe_trace_ul_, long: crepe_trace_l_, \
+    long long: crepe_trace_i64, unsigned long long: crepe_trace_u64, \
+    float: crepe_trace_f32, double: crepe_trace_f64, long double: crepe_trace_ld_, \
+    default: crepe_trace_i32)((name), (v))
+#else
+/* before C11: as a 64-bit integer (a float loses its fraction) */
+#define CREPE_TRACE(name, v) crepe_trace_i64((name), (int64_t)(v))
+#endif
+#else
+#define CREPE_TRACE(name, v) ((void)sizeof(v))
 #endif
 #endif /* CREPE_H */

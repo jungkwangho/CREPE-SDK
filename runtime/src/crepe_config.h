@@ -450,6 +450,43 @@ extern uint8_t crepe_host_reg_bus_error;
 #if CREPE_TXQ && (CREPE_TXQ_SIZE < CREPE_FRAME_MAX + 1 || CREPE_TXQ_SIZE > 65535)
 #error "CREPE_TXQ_SIZE must hold one frame (CREPE_FRAME_MAX + 1) and stay below 64 KB"
 #endif
+/* ---- variable sampling (docs/protocol.md 5.17) ---------------------------
+ * SAMPLE_START: crepe_poll() reads up to CREPE_SAMPLE_ITEMS places (RAM or
+ * registers, CREPE_SAMPLE_MAX bytes together) every period and sends them in
+ * batches through the send queue.  On where the queue is. */
+#ifndef CREPE_SAMPLE
+#define CREPE_SAMPLE (CREPE_TXQ && (CREPE_MEM || CREPE_REG))
+#endif
+#if CREPE_SAMPLE && (!CREPE_TXQ || !(CREPE_MEM || CREPE_REG))
+#error "CREPE_SAMPLE needs CREPE_TXQ and CREPE_MEM or CREPE_REG"
+#endif
+#ifndef CREPE_SAMPLE_ITEMS
+#define CREPE_SAMPLE_ITEMS 8
+#endif
+#ifndef CREPE_SAMPLE_MAX
+#define CREPE_SAMPLE_MAX 32
+#endif
+#if CREPE_SAMPLE && (CREPE_SAMPLE_ITEMS < 1 || CREPE_SAMPLE_ITEMS > 32 || CREPE_SAMPLE_MAX < 1 || CREPE_SAMPLE_MAX > 64)
+#error "CREPE_SAMPLE_ITEMS: 1..32, CREPE_SAMPLE_MAX: 1..64"
+#endif
+
+/* CREPE_TRACE(name, value) in the firmware (crepe.h): a TRACE frame with
+ * the name, the time and one number, from any task or interrupt, through the
+ * send queue; sent only while the PC has turned traces on (TRACE_CTL).
+ * CREPE_TRACE_NAME: the characters of a name sent (longer ones are cut). */
+#ifndef CREPE_TRACE_ENABLED
+#define CREPE_TRACE_ENABLED CREPE_TXQ
+#endif
+#if CREPE_TRACE_ENABLED && !CREPE_TXQ
+#error "CREPE_TRACE_ENABLED needs CREPE_TXQ"
+#endif
+#ifndef CREPE_TRACE_NAME
+#define CREPE_TRACE_NAME 24
+#endif
+#if CREPE_TRACE_ENABLED && (CREPE_TRACE_NAME < 1 || CREPE_TRACE_NAME > 32 || 16 + CREPE_TRACE_NAME > CREPE_FRAME_MAX)
+#error "CREPE_TRACE_NAME: 1..32, and 16 + CREPE_TRACE_NAME bytes must fit CREPE_FRAME_MAX"
+#endif
+
 /* An answer waits while another task's crepe_log() sends (CREPE_TX_WAIT,
  * crepe_txq.c): Zephyr and ESP32 sleep a tick; elsewhere it spins, which
  * suits the RP2040's other core.  Under an RTOS on another port (STM32 or

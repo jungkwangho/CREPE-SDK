@@ -39,7 +39,8 @@ static crepe_len_t retain_len;
 #define FEATURES ((uint16_t)( \
     (CREPE_LOG ? CREPE_F_LOG : 0) | (CREPE_RETAIN ? CREPE_F_RETAIN : 0) | \
     (CREPE_MEM ? CREPE_F_MEM : 0) | (CREPE_I64 ? CREPE_F_I64 : 0) | \
-    (CREPE_REG ? CREPE_F_REG : 0)))
+    (CREPE_REG ? CREPE_F_REG : 0) | (CREPE_SAMPLE ? CREPE_F_SAMPLE : 0) | \
+    (CREPE_TRACE_ENABLED ? CREPE_F_TRACE : 0)))
 
 #if CREPE_USB_RESET
 uint8_t crepe_usb_reset_on;
@@ -93,11 +94,18 @@ static void send_hello(uint8_t seq)
     reply(24, seq, CREPE_T_HELLO, 0);
 }
 
+#if CREPE_SAMPLE
+static void smp_init(void);
+#endif
+
 void crepe_init(void)
 {
     last_seq = 0;
 #if CREPE_TXQ
     crepe_txq_init();
+#endif
+#if CREPE_SAMPLE
+    smp_init();
 #endif
 #ifdef CREPE_INIT_HOOK
     CREPE_INIT_HOOK(); /* ESP32: the core dump's report, before the HELLO */
@@ -453,6 +461,272 @@ static void do_reg(uint8_t seq, uint8_t type, crepe_len_t plen)
 }
 #endif
 
+#if CREPE_SAMPLE
+/* ---- variable sampling (docs/protocol.md 5.17) ---------------------------
+ * One slot.  crepe_poll() takes a sample when the period has passed: the
+ * items are read with interrupts held off (one aligned access for a 1-, 2-
+ * or 4-byte item), into a batch that goes to the send queue when it is full,
+ * 100 ms old, or the gap to the next sample does not fit its u16.  A batch
+ * the queue cannot take is dropped and counted; `first` numbers every sample
+ * taken, so the PC sees the gap. */
+#define SMP_REG 0x80u /* item: a register (REG ranges), else RAM (MEM range) */
+#define SMP_PMAX (CREPE_FRAME_MAX - 1)
+#define SMP_BATCH_US 100000u
+static struct {
+    uint32_t addr[CREPE_SAMPLE_ITEMS];
+    uint8_t ks[CREPE_SAMPLE_ITEMS]; /* SMP_REG | size */
+    uint8_t n, bytes, per_frame, on, has_reg;
+    uint32_t period, next, count, taken, dropped;
+    uint8_t batch[SMP_PMAX];
+    crepe_len_t blen;
+    uint8_t bn;
+    uint32_t bt0, blast;
+} smp;
+
+static void smp_flush(void)
+{
+    if (smp.bn && !crepe_txq_put(CREPE_T_SAMPLES, smp.batch, smp.blen))
+        smp.dropped += smp.bn;
+    smp.bn = 0;
+}
+
+/* one item into b, little-endian */
+static void smp_read(uint8_t *b, uint32_t addr, uint8_t ks)
+{
+    uint8_t w = (uint8_t)(ks & 0x0Fu);
+    uint32_t v;
+#if CREPE_REG
+    if (ks & SMP_REG) {
+        v = reg_get(CREPE_REG_PTR(addr), w);
+        put32(b, v); /* only w bytes are kept: the batch moves on by w */
+        return;
+    }
+#endif
+#if CREPE_MEM
+    {
+        const uint8_t *m = CREPE_ADDR_TO_PTR(addr);
+        if (w == 2 && !(addr & 1u)) {
+            put16(b, *(volatile const uint16_t *)(const void *)m);
+        } else if (w == 4 && !(addr & 3u)) {
+            v = *(volatile const uint32_t *)(const void *)m;
+            put32(b, v);
+        } else {
+            uint8_t i;
+            for (i = 0; i < w; i++)
+                b[i] = ((volatile const uint8_t *)m)[i];
+        }
+    }
+#else
+    (void)addr;
+    (void)v;
+#endif
+}
+
+static void smp_take(uint32_t now)
+{
+    uint8_t *b;
+    uint8_t i, tail[4];
+    crepe_irq_t s;
+    if (smp.bn && now - smp.blast > 0xFFFFu)
+        smp_flush(); /* the gap does not fit dt: a batch of its own */
+    if (!smp.bn) {
+        put32(smp.batch, smp.taken);
+        put32(smp.batch + 4, now);
+        smp.blen = 8;
+        smp.bt0 = smp.blast = now;
+    }
+    b = smp.batch + smp.blen;
+    put16(b, (uint16_t)(now - smp.blast));
+    b += 2;
+    CREPE_IRQ_SAVE(s);
+#if CREPE_REG
+    if (smp.has_reg)
+        CREPE_REG_BEGIN();
+#endif
+    for (i = 0; i < smp.n; i++) {
+        uint8_t w = (uint8_t)(smp.ks[i] & 0x0Fu);
+        /* a register is put as 4 bytes: the last item's may pass the batch */
+        if ((smp.ks[i] & SMP_REG) && w < 4 && b + 4 > smp.batch + SMP_PMAX) {
+            smp_read(tail, smp.addr[i], smp.ks[i]);
+            memcpy(b, tail, w);
+        } else {
+            smp_read(b, smp.addr[i], smp.ks[i]);
+        }
+        b += w;
+    }
+#if CREPE_REG
+    if (smp.has_reg)
+        (void)CREPE_REG_FAILED(); /* tried at the start; a later fault reads as is */
+#endif
+    CREPE_IRQ_RESTORE(s);
+    smp.blen = (crepe_len_t)(smp.blen + 2 + smp.bytes);
+    smp.bn++;
+    smp.blast = now;
+    smp.taken++;
+    if (smp.count && smp.taken >= smp.count)
+        smp.on = 0;
+    if (!smp.on || smp.bn >= smp.per_frame || smp.blen + 2 + smp.bytes > SMP_PMAX || now - smp.bt0 >= SMP_BATCH_US)
+        smp_flush();
+}
+
+void crepe_sample_poll(void)
+{
+    uint32_t now;
+    if (!smp.on)
+        return;
+    now = crepe_micros();
+    if ((int32_t)(now - smp.next) >= 0) {
+        smp.next += smp.period;
+        if ((int32_t)(now - smp.next) >= 0)
+            smp.next = now + smp.period; /* the loop was late: on from now, no burst */
+        smp_take(now);
+    } else if (smp.bn && now - smp.bt0 >= SMP_BATCH_US) {
+        smp_flush();
+    }
+}
+
+static void smp_init(void) { memset(&smp, 0, sizeof smp); }
+
+/* the sampling stops, without a word (a HELLO request) */
+static void smp_off(void)
+{
+    smp.on = 0;
+    smp.bn = 0;
+}
+
+/* SAMPLE_START: period_us u32, count u32 (0: until SAMPLE_STOP), per_frame
+ * u8 (0: as many as fit), then items {addr u32, kind_size u8}.  RET: period. */
+static void do_sample_start(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    uint8_t i, n, bytes = 0, has_reg = 0, fit;
+    uint32_t period;
+    if (plen < 14 || (plen - 9) % 5) {
+        err(seq, CREPE_E_ARGS, 0, 0, 0);
+        return;
+    }
+    n = (uint8_t)((plen - 9) / 5);
+    period = get32(p);
+    /* the clock compares as int32: a longer period would read as passed */
+    if (n > CREPE_SAMPLE_ITEMS || period == 0 || period > 0x7FFFFFFFu) {
+        err(seq, CREPE_E_ARGS, 0, 0, 0);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        const uint8_t *it = p + 9 + 5 * i;
+        uint32_t a = get32(it);
+        uint8_t ks = it[4], w = (uint8_t)(ks & 0x0Fu);
+        if (ks & SMP_REG) {
+#if CREPE_REG
+            if ((ks & 0x70u) || (w != 1 && w != 2 && w != 4) || (a & (uint32_t)(w - 1u))) {
+                err(seq, CREPE_E_ARGS, 0, 0, 0);
+                return;
+            }
+            if (!reg_allowed(a, w, w)) {
+                err(seq, CREPE_E_RANGE, 0, 0, 0);
+                return;
+            }
+            has_reg = 1;
+#else
+            err(seq, CREPE_E_UNSUPPORTED, 1, CREPE_T_REG_READ, 0);
+            return;
+#endif
+        } else {
+#if CREPE_MEM
+            if ((ks & 0x70u) || (w != 1 && w != 2 && w != 4 && w != 8)) {
+                err(seq, CREPE_E_ARGS, 0, 0, 0);
+                return;
+            }
+            if (a < CREPE_RAM_START || a > CREPE_RAM_END || w > CREPE_RAM_END - a) {
+                err(seq, CREPE_E_RANGE, 0, 0, 0);
+                return;
+            }
+#else
+            err(seq, CREPE_E_UNSUPPORTED, 1, CREPE_T_MEM_READ, 0);
+            return;
+#endif
+        }
+        bytes = (uint8_t)(bytes + w);
+    }
+    /* one sample: CREPE_SAMPLE_MAX bytes (interrupts held off that long),
+     * and a batch of one must fit a frame */
+    if (bytes > CREPE_SAMPLE_MAX || 8 + 2 + bytes > SMP_PMAX) {
+        err(seq, CREPE_E_TOO_BIG, 0, 0, 0);
+        return;
+    }
+#if CREPE_REG
+    if (has_reg) { /* each register once now: a bus error is said here */
+        uint8_t failed;
+        CREPE_REG_BEGIN();
+        for (i = 0; i < n; i++) {
+            const uint8_t *it = p + 9 + 5 * i;
+            if (it[4] & SMP_REG)
+                (void)reg_get(CREPE_REG_PTR(get32(it)), (uint8_t)(it[4] & 0x0Fu));
+        }
+        failed = CREPE_REG_FAILED();
+        if (failed) {
+            err(seq, CREPE_E_BUS, 0, 0, 0);
+            return;
+        }
+    }
+#endif
+    smp_off();
+    for (i = 0; i < n; i++) {
+        smp.addr[i] = get32(p + 9 + 5 * i);
+        smp.ks[i] = p[13 + 5 * i];
+    }
+    smp.n = n;
+    smp.bytes = bytes;
+    smp.has_reg = has_reg;
+    smp.period = period;
+    smp.count = get32(p + 4);
+    fit = (uint8_t)((SMP_PMAX - 8) / (2 + bytes));
+    smp.per_frame = (p[8] && p[8] < fit) ? p[8] : fit;
+    smp.taken = smp.dropped = 0;
+    smp.next = crepe_micros(); /* the first sample at the next poll */
+    smp.on = 1;
+    p[0] = 0;
+    put32(p + 1, period);
+    reply(5, seq, CREPE_T_RET, 0);
+}
+
+/* SAMPLE_STOP: what is batched goes first.  RET: taken u32, dropped u32 (kept
+ * after a stop, so a resent STOP gets the same answer) */
+static void do_sample_stop(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    if (plen != 0) {
+        err(seq, CREPE_E_ARGS, 0, 0, 0);
+        return;
+    }
+    smp.on = 0;
+    smp_flush();
+    p[0] = 0;
+    put32(p + 1, smp.taken);
+    put32(p + 5, smp.dropped);
+    reply(9, seq, CREPE_T_RET, 0);
+}
+#endif
+
+#if CREPE_TRACE_ENABLED
+/* TRACE_CTL: on u8 (1: on, counts from 0; 0: off).  RET: taken u32, dropped
+ * u32 since it was turned on */
+static void do_trace_ctl(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    uint32_t taken, dropped;
+    if (plen != 1 || p[0] > 1) {
+        err(seq, CREPE_E_ARGS, 0, 0, 0);
+        return;
+    }
+    crepe_trace_ctl(p[0], &taken, &dropped);
+    p[0] = 0;
+    put32(p + 1, taken);
+    put32(p + 5, dropped);
+    reply(9, seq, CREPE_T_RET, 0);
+}
+#endif
+
 void crepe_dispatch(void)
 {
     uint8_t seq = crepe_buf[1];
@@ -469,6 +743,12 @@ void crepe_dispatch(void)
 
     switch (type) {
     case CREPE_T_HELLO:
+#if CREPE_SAMPLE
+        smp_off(); /* a new session starts clean */
+#endif
+#if CREPE_TRACE_ENABLED
+        crepe_trace_ctl(0, 0, 0);
+#endif
         send_hello(seq);
         break;
     case CREPE_T_PING:
@@ -490,6 +770,19 @@ void crepe_dispatch(void)
     case CREPE_T_REG_READ:
     case CREPE_T_REG_WRITE:
         do_reg(seq, type, plen);
+        break;
+#endif
+#if CREPE_SAMPLE
+    case CREPE_T_SAMPLE_START:
+        do_sample_start(seq, plen);
+        break;
+    case CREPE_T_SAMPLE_STOP:
+        do_sample_stop(seq, plen);
+        break;
+#endif
+#if CREPE_TRACE_ENABLED
+    case CREPE_T_TRACE_CTL:
+        do_trace_ctl(seq, plen);
         break;
 #endif
     default:

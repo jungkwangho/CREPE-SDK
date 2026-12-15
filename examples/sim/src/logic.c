@@ -4,6 +4,7 @@
 #include <string.h>
 #include "logic.h"
 #include "crepe_host.h"
+#include "crepe.h"
 
 static int32_t counter;
 
@@ -70,6 +71,16 @@ void name_get(char *out) { strcpy(out, "sim"); }
 
 /* Prints a string, returns its length. */
 unsigned int lcd_print(const char *s) { return (unsigned int)strlen(s); }
+
+/* Traces each step: %trace shows them (CREPE_TRACE, crepe.h). */
+void trace_steps(uint8_t n)
+{
+    uint8_t i;
+    for (i = 0; i < n; i++) {
+        CREPE_TRACE("step", i);
+        CREPE_TRACE("half", i * 0.5f);
+    }
+}
 
 /* not bound: */
 static int helper(int x) { return x * 2; }
