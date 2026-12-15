@@ -87,3 +87,49 @@ static int helper(int x) { return x * 2; }
 int _internal(void) { return helper(1); }
 // @norpc
 void dangerous(void) {}
+
+/* Returned pointers: a C string comes back as its text, any other pointer
+ * as its address. */
+const char *version(void) { return "sim 1.0"; }
+
+/* Gives its argument back (the text lies in the receive buffer). */
+const char *echo(const char *s) { return s; }
+
+/* NULL when off. */
+const char *maybe(uint8_t on) { return on ? "on" : 0; }
+
+/* Writes into the caller's buffer and returns it (as strcpy does). */
+char *label(char *out, uint8_t id)
+{
+    out[0] = 'L';
+    out[1] = (char)('0' + id % 10);
+    out[2] = 0;
+    return out;
+}
+
+/* Longer than an answer can carry: cut short. */
+const char *long_text(void)
+{
+    static char t[300];
+    if (!t[0]) {
+        memset(t, 'x', sizeof t - 1);
+    }
+    return t;
+}
+
+static point_t origin_pt;
+/* Where a static point lies. */
+const point_t *origin(void) { return &origin_pt; }
+
+/* Always NULL. */
+void *nothing(void) { return 0; }
+
+/* A point in the simulator's RAM window (MEM_READ's 0x20000000..), returned
+ * as a board would: the shell reads what it points to. */
+extern uint8_t crepe_host_ram[];
+const point_t *ram_point(void)
+{
+    point_t p = {5, -6};
+    memcpy(crepe_host_ram + 16, &p, sizeof p);
+    return (const point_t *)(uintptr_t)0x20000010u;
+}

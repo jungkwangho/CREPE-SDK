@@ -72,6 +72,11 @@ void rpc_get_ref(rpc_args_t *a, void *dst, uint8_t n);      /* tag 0x00 + the ob
 uint8_t *rpc_get_buf(rpc_args_t *a, uint8_t *len);          /* tag 0x02 + n + bytes */
 uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n);             /* move a buffer to the end of crepe_buf */
 void rpc_set_raw(rpc_ret_t *r, const void *v, uint8_t n);
+/* returned pointers (docs/protocol.md 7.5): a C string's text, cut short to
+ * leave `after` bytes for the pointer arguments' results and read no
+ * further than `lim` bytes; any other pointer's address */
+void rpc_set_str(rpc_ret_t *r, const char *s, uint16_t after, uint8_t lim);
+void rpc_set_addr(rpc_ret_t *r, const void *p);
 
 void rpc_set_u8(rpc_ret_t *r, uint8_t v);
 void rpc_set_u16(rpc_ret_t *r, uint16_t v);

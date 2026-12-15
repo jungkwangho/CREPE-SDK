@@ -94,7 +94,8 @@ uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n)
 }
 
 /* A scalar return value: the only value before the variable-size results,
- * at most 8 bytes after status + exec_us, and FRAME_MAX is at least 26, so
+ * at most 9 bytes (an address: its size + 8 on the simulator) after
+ * status + exec_us, and FRAME_MAX is at least 26, so
  * it always fits - no check (it is in every stub; AVR Flash budget). */
 static void put(rpc_ret_t *r, const void *v, uint8_t n)
 {
@@ -112,6 +113,41 @@ void rpc_set_raw(rpc_ret_t *r, const void *v, uint8_t n)
     }
     memmove(r->p, v, n);
     r->p += n;
+}
+
+/* flag (0 NULL, 1 the whole text, 2 cut short) + n + the bytes, no NUL.
+ * The text is measured before anything is written: it may lie in the
+ * receive buffer the answer is written over (a `const char *` argument
+ * given back); memmove copies it whole before the flag goes in front. */
+void rpc_set_str(rpc_ret_t *r, const char *s, uint16_t after, uint8_t lim)
+{
+    uint16_t room;
+    uint8_t n = 0, flag = 0;
+    if (r->bad || (uint16_t)(r->end - r->p) < (uint16_t)(2u + after)) {
+        r->bad = 1;
+        return;
+    }
+    room = (uint16_t)((uint16_t)(r->end - r->p) - 2u - after);
+    if (room > lim) room = lim;
+    if (s) {
+        flag = 1;
+        while (n < room && s[n]) n++;
+        /* at lim nothing further may be read: no NUL seen, so cut short */
+        if (n == room && (n == lim || s[n])) flag = 2;
+        memmove(r->p + 2, s, n);
+    }
+    r->p[0] = flag;
+    r->p[1] = n;
+    r->p += 2 + n;
+}
+
+/* n (the pointer's size on this board) + the address */
+void rpc_set_addr(rpc_ret_t *r, const void *p)
+{
+    uintptr_t v = (uintptr_t)p;
+    uint8_t n = (uint8_t)sizeof v;
+    put(r, &n, 1);
+    put(r, &v, n);
 }
 
 void rpc_set_u8(rpc_ret_t *r, uint8_t v) { put(r, &v, 1); }
