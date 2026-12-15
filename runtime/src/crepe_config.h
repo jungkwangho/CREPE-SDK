@@ -324,6 +324,17 @@ typedef uint32_t crepe_irq_t;
 #if !defined(CREPE_NO_CRASH_DUMP) && ((defined(CREPE_PORT_RP2040) && defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)) || \
                                       (defined(CREPE_PORT_RENESAS) && !defined(BACKTRACE_SUPPORT)))
 #define CREPE_CRASH_CORTEXM 1
+#if defined(CREPE_PORT_RENESAS)
+/* the record's copy in VBTBKR goes once the shell has cleared it */
+#ifdef __cplusplus
+extern "C" {
+#endif
+void crepe_r4_crash_poll(void);
+#ifdef __cplusplus
+}
+#endif
+#define CREPE_POLL_HOOK() crepe_r4_crash_poll()
+#endif
 #endif
 
 #elif defined(CREPE_PORT_GENERIC)
@@ -351,6 +362,67 @@ extern uint8_t crepe_host_ram[];
 #define CREPE_IRQ_SAVE(s) ((s) = 0)
 #define CREPE_IRQ_RESTORE(s) ((void)(s))
 typedef uint8_t crepe_irq_t;
+#endif
+
+/* ---- register access: REG_READ / REG_WRITE / REG_RANGES ----------------
+ * (docs/protocol.md 5.13-5.15).  CREPE_REG_RANGES lists the address ranges
+ * the PC may read and write at a set width (8/16/32 bits): the chip's
+ * peripherals and, on Cortex-M, the system control space.  X(start, end),
+ * end exclusive; -D CREPE_REG_RANGES='X(0x40000000u,0x50000000u)' gives
+ * your own (and turns it on for a GENERIC chip).  A bad address inside a
+ * range: ARMv7-M / ARMv8-M Mainline (Cortex-M3/M4/M7/M33) report E_BUS
+ * (crepe_core.c); elsewhere it faults (Cortex-M0+, ESP32: the board
+ * restarts, with a crash report where there is one).  -D CREPE_REG=0: off.
+ * AVR: off by default (flash); -D CREPE_REG=1 opens its I/O registers. */
+#ifndef CREPE_REG_RANGES
+#if defined(CREPE_PORT_HOST)
+#ifndef CREPE_HOST_REG_SIZE
+#define CREPE_HOST_REG_SIZE 256u
+#endif
+#define CREPE_REG_RANGES X(0x40000000u, 0x40000000u + CREPE_HOST_REG_SIZE) X(0x50000000u, 0x50000010u)
+#elif defined(CREPE_PORT_RP2040) || (defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_SOC_RP2040))
+/* APB and AHB peripherals, SIO, the Cortex-M0+ system space */
+#define CREPE_REG_RANGES X(0x40000000u, 0x60000000u) X(0xD0000000u, 0xD0000200u) X(0xE0000000u, 0xE0100000u)
+#elif defined(CREPE_CORTEX_M) || (defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_CPU_CORTEX_M))
+/* the Cortex-M peripheral region and the private peripheral bus */
+#define CREPE_REG_RANGES X(0x40000000u, 0x60000000u) X(0xE0000000u, 0xE0100000u)
+#elif (defined(CREPE_PORT_ESP32) && defined(CONFIG_IDF_TARGET_ESP32)) || (defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_SOC_SERIES_ESP32))
+#define CREPE_REG_RANGES X(0x3FF00000u, 0x3FF80000u)
+#elif (defined(CREPE_PORT_ESP32) && defined(CONFIG_IDF_TARGET_ESP32S2)) || (defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_SOC_SERIES_ESP32S2))
+#define CREPE_REG_RANGES X(0x3F400000u, 0x3F500000u)
+#elif defined(CREPE_PORT_ESP32) || (defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32))
+/* ESP32-S3, C3, C6, H2: the peripherals from 0x60000000 */
+#define CREPE_REG_RANGES X(0x60000000u, 0x60100000u)
+#elif defined(CREPE_PORT_AVR)
+/* the I/O and extended I/O registers, below the RAM */
+#define CREPE_REG_RANGES X(0x20u, (uint32_t)RAMSTART)
+#endif
+#endif
+#ifndef CREPE_REG
+#if defined(CREPE_REG_RANGES) && !defined(CREPE_PORT_AVR)
+#define CREPE_REG 1
+#else
+#define CREPE_REG 0
+#endif
+#endif
+#if CREPE_REG && !defined(CREPE_REG_RANGES)
+#error "CREPE_REG=1 needs CREPE_REG_RANGES for this chip (-D CREPE_REG_RANGES='X(start,end)')"
+#endif
+#if defined(CREPE_PORT_HOST) && CREPE_REG
+/* host: the ranges are arrays (test_port.c, crepe_port_host.c); the second
+ * range answers every access with a bus error, for the tests */
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern uint32_t crepe_host_regs[]; /* words: aligned for 16/32-bit access */
+extern uint8_t crepe_host_reg_bus_error;
+#ifdef __cplusplus
+}
+#endif
+#define CREPE_REG_PTR(a) ((a) >= 0x50000000u ? (crepe_host_reg_bus_error = 1, (uintptr_t)crepe_host_regs) \
+                                             : (uintptr_t)((uint8_t *)crepe_host_regs + ((a) - 0x40000000u)))
+#define CREPE_REG_BEGIN() (crepe_host_reg_bus_error = 0)
+#define CREPE_REG_FAILED() (crepe_host_reg_bus_error != 0)
 #endif
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__

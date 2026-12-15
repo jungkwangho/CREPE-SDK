@@ -14,6 +14,15 @@
  * UNO R4 Minima (FSP) and isr_hardfault on the Arduino-Pico core.  The
  * UNO R4 WiFi defines its own (cm_backtrace, BACKTRACE_SUPPORT) and the
  * Mbed RP2040 core too: no report there.  -DCREPE_NO_CRASH_DUMP: off.
+ *
+ * On the UNO R4 the bootloader runs at every reset and uses the RAM from
+ * 0x20000000 to 0x200029d0 (its stack top in dfu_minima.hex), where
+ * .noinit lies: the record is also copied to the VBATT backup registers
+ * (VBTBKR, 512 bytes, kept over a reset; the bootloader uses only its
+ * first word, the double-tap magic) and copied back at every start (user
+ * test: the board restarted with no report).  The copy stays until the
+ * shell has cleared the record (review #31 M1: a second reset before the
+ * shell connects would lose it).
  */
 #include "crepe.h"
 
@@ -56,6 +65,63 @@ static uint32_t crepe_dump_crc(const struct crepe_dump *d)
     }
     return ~c;
 }
+
+#if !defined(CREPE_PORT_RP2040)
+/* the copy in VBTBKR, after the bootloader's double-tap word */
+#define CREPE_VBT_OFFSET 16u
+_Static_assert(CREPE_VBT_OFFSET + sizeof(struct crepe_dump) <= 512u, "the record fits in VBTBKR");
+static volatile uint8_t *crepe_vbt(void)
+{
+    return &R_SYSTEM->VBTBKR[CREPE_VBT_OFFSET];
+}
+
+static void crepe_vbt_copy(volatile uint8_t *to, const volatile uint8_t *from, uint32_t n)
+{
+    R_SYSTEM->PRCR = 0xA502u; /* PRC1: VBTBKR writable */
+    while (n--)
+        *to++ = *from++;
+    R_SYSTEM->PRCR = 0xA500u;
+}
+
+static void crepe_vbt_clear(void)
+{
+    static const uint8_t zero[4] = {0, 0, 0, 0};
+    crepe_vbt_copy(crepe_vbt(), zero, 4u);
+}
+
+static uint8_t crepe_vbt_loaded;
+
+/* Before setup(): a record the fault left in VBTBKR goes back to
+ * crepe_dump, where the shell reads it; a damaged copy is cleared */
+__attribute__((constructor)) static void crepe_dump_restore(void)
+{
+    struct crepe_dump *d = &crepe_dump;
+    uint8_t *p = (uint8_t *)d;
+    const volatile uint8_t *v = crepe_vbt();
+    uint32_t i;
+    if (v[0] != (CREPE_DUMP_MAGIC & 0xFFu) || v[1] != ((CREPE_DUMP_MAGIC >> 8) & 0xFFu) ||
+        v[2] != ((CREPE_DUMP_MAGIC >> 16) & 0xFFu) || v[3] != (CREPE_DUMP_MAGIC >> 24))
+        return;
+    for (i = 0; i < sizeof *d; i++)
+        p[i] = v[i];
+    if (d->size != sizeof *d || d->crc != crepe_dump_crc(d)) {
+        d->magic = 0;
+        crepe_vbt_clear();
+        return;
+    }
+    crepe_vbt_loaded = 1;
+}
+
+/* From crepe_poll(): the shell cleared the record after showing it (or
+ * found it from another build): the copy goes too */
+void crepe_r4_crash_poll(void)
+{
+    if (crepe_vbt_loaded && crepe_dump.magic != CREPE_DUMP_MAGIC) {
+        crepe_vbt_loaded = 0;
+        crepe_vbt_clear();
+    }
+}
+#endif
 
 static int crepe_in_ram(uint32_t a, uint32_t n)
 {
@@ -138,6 +204,9 @@ __attribute__((used, noreturn)) void crepe_cortexm_fault(const uint32_t *frame, 
 #endif
     d->crc = crepe_dump_crc(d);
     d->magic = CREPE_DUMP_MAGIC;
+#if !defined(CREPE_PORT_RP2040)
+    crepe_vbt_copy(crepe_vbt(), (const volatile uint8_t *)d, sizeof *d);
+#endif
     crepe_reset();
 }
 

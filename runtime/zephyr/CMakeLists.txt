@@ -57,6 +57,10 @@ if(CONFIG_BOARD_ARDUINO_UNO_R4)
         COMMAND ${CMAKE_OBJCOPY} -O binary --remove-section=.option_setting*
             ${ZEPHYR_BINARY_DIR}/${CONFIG_KERNEL_BIN_NAME}.elf ${ZEPHYR_BINARY_DIR}/crepe_dfu.bin)
     set_property(GLOBAL APPEND PROPERTY extra_post_build_byproducts ${ZEPHYR_BINARY_DIR}/crepe_dfu.bin)
+    # the crash record above the RAM the bootloader uses (crepe_r4.ld)
+    if(CONFIG_CREPE_CRASH_DUMP)
+        zephyr_linker_sources(SECTIONS "${CMAKE_CURRENT_LIST_DIR}/crepe_r4.ld")
+    endif()
 endif()
 
 # crepe_bind(<target> [SRC <folder>]): the Binder on the application's

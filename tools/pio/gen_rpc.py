@@ -230,8 +230,22 @@ if not IDE_ONLY and not is_post:
     # the link only copies the objects' DWARF, so -g there changes nothing
     # (review #11 L8); objects compiled without -g still have none.
     env.Append(LINKFLAGS=["-g"])  # noqa: F821
+def stamp_first(nodes):
+    # first among the ELF's post actions: a platform that makes its image in
+    # one of them (the RP2040's UF2, registered by the platform before this
+    # script runs) would otherwise copy the ELF before the ID is in it, and
+    # the board would say "unknown" - no build check, no crash report
+    for n in nodes:
+        try:
+            acts = n.get_executor().post_actions
+        except Exception:  # noqa: BLE001 - SCons internals: keep the order then
+            continue
+        if len(acts) > 1:
+            acts.insert(0, acts.pop())
+
+
 if not IDE_ONLY and is_post:
-    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", env.VerboseAction(stamp_build_id, "crepe build-id"))  # noqa: F821
+    stamp_first(env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", env.VerboseAction(stamp_build_id, "crepe build-id")))  # noqa: F821
 
 if IDE_ONLY:
     pass  # IntelliSense only: nothing is built

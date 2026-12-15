@@ -109,6 +109,8 @@ def cmd_test():
          ["CREPE_PORT_HOST"]),
         ("test_runtime_avrlike", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0"]),
+        ("test_runtime_noreg", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_REG=0", "CREPE_MEM=0"]),
         ("test_runtime_nomem", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_MEM=0", "CREPE_FRAME_MAX=200"]),
         # largest FRAME_MAX whose raw frame (FRAME_MAX + 4) still fits crepe_len_t = uint8_t
