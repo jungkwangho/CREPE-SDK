@@ -75,3 +75,44 @@ int crash_now(int v)
 {
     return crash_store((volatile int *)0xF0000000u) + v;
 }
+
+/* crepe_log from an interrupt (the send queue, docs/protocol.md 5.7): a
+ * repeating timer whose callback runs in the timer interrupt logs `count`
+ * lines every `period_ms`; crepe_poll() sends them.  irq_log_stop() ends it.
+ * Too fast for the link (e.g. period_ms 1): the shell says how many dropped. */
+#include <stdio.h>
+#include "crepe.h"
+static repeating_timer_t irq_timer;
+static volatile uint32_t irq_left, irq_seq;
+static uint8_t irq_on;
+
+static bool irq_tick(repeating_timer_t *t)
+{
+    char line[32];
+    int n;
+    (void)t;
+    if (irq_left == 0) {
+        irq_on = 0;
+        return false;
+    }
+    irq_left--;
+    n = snprintf(line, sizeof line, "irq %lu", (unsigned long)irq_seq++);
+    crepe_log(line, (uint16_t)n);
+    return true;
+}
+
+void irq_log(uint32_t count, uint32_t period_ms)
+{
+    if (irq_on)
+        cancel_repeating_timer(&irq_timer);
+    irq_left = count;
+    irq_seq = 0;
+    irq_on = add_repeating_timer_ms(-(int32_t)(period_ms ? period_ms : 1), irq_tick, 0, &irq_timer);
+}
+
+void irq_log_stop(void)
+{
+    if (irq_on)
+        cancel_repeating_timer(&irq_timer);
+    irq_on = 0;
+}

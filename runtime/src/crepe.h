@@ -15,7 +15,7 @@ extern "C" {
 enum {
     CREPE_T_HELLO = 0x01, CREPE_T_PING = 0x02, CREPE_T_PONG = 0x03,
     CREPE_T_CALL = 0x10, CREPE_T_BUSY = 0x11, CREPE_T_RET = 0x12,
-    CREPE_T_ERR = 0x13, CREPE_T_LOG = 0x14,
+    CREPE_T_ERR = 0x13, CREPE_T_LOG = 0x14, CREPE_T_LOST = 0x15,
     CREPE_T_STREAM = 0x20, CREPE_T_DATA = 0x21,
     CREPE_T_ALLOC = 0x30, CREPE_T_FREE = 0x31,
     CREPE_T_MEM_READ = 0x40, CREPE_T_MEM_WRITE = 0x41,
@@ -90,6 +90,17 @@ void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n);
 /* Build and transmit a frame whose payload lies elsewhere (not crepe_buf);
  * built only with CREPE_LOG. */
 void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq, uint8_t type);
+#if CREPE_TXQ
+/* The send queue (crepe_txq.c).  crepe_frame_out: send_from by the owner of
+ * the transmitter (no queue, no ownership); the others take it. */
+void crepe_frame_out(const uint8_t *payload, crepe_len_t plen, uint8_t seq, uint8_t type);
+void crepe_txq_init(void);
+uint8_t crepe_txq_put(uint8_t type, const uint8_t *p, crepe_len_t n);
+uint8_t crepe_tx_begin(uint8_t wait);
+void crepe_tx_end(void);
+void crepe_txq_poll(void);
+void crepe_txq_log(const uint8_t *text, crepe_len_t len);
+#endif
 uint16_t crepe_crc16(const uint8_t *p, crepe_len_t n);
 /* Run the frame currently in crepe_buf. */
 void crepe_dispatch(void);

@@ -63,6 +63,7 @@ uint8_t crepe_host_ram[CREPE_HOST_RAM_SIZE];
 /* REG_READ / REG_WRITE: 0x40000000.. (crepe_config.h) */
 uint32_t crepe_host_regs[CREPE_HOST_REG_SIZE / 4];
 uint8_t crepe_host_reg_bus_error;
+uint8_t crepe_host_in_isr; /* tests: crepe_log() as from an interrupt (crepe_txq.c) */
 #endif
 
 static sock_t lsock = BAD_SOCK, csock = BAD_SOCK;

@@ -425,6 +425,54 @@ extern uint8_t crepe_host_reg_bus_error;
 #define CREPE_REG_FAILED() (crepe_host_reg_bus_error != 0)
 #endif
 
+/* ---- send queue (crepe_txq.c, docs/protocol.md 5.7) ---------------------
+ * crepe_log() from an interrupt, or from a task while another one sends, puts
+ * its frame here; crepe_poll() (or the next sender) sends it.  On by default
+ * where LOG is; off on AVR (RAM).  -DCREPE_TXQ=0: off, crepe_log() as before
+ * (tasks only, never an interrupt).  CREPE_TXQ_SIZE: bytes. */
+#ifndef CREPE_TXQ
+#if CREPE_LOG && !defined(CREPE_PORT_AVR)
+#define CREPE_TXQ 1
+#else
+#define CREPE_TXQ 0
+#endif
+#endif
+#if CREPE_TXQ && !CREPE_LOG
+#error "CREPE_TXQ needs CREPE_LOG"
+#endif
+#ifndef CREPE_TXQ_SIZE
+#if defined(STM32F103xB) || defined(STM32F103x8)
+#define CREPE_TXQ_SIZE 256 /* 20 KB of RAM */
+#else
+#define CREPE_TXQ_SIZE 512
+#endif
+#endif
+#if CREPE_TXQ && (CREPE_TXQ_SIZE < CREPE_FRAME_MAX + 1 || CREPE_TXQ_SIZE > 65535)
+#error "CREPE_TXQ_SIZE must hold one frame (CREPE_FRAME_MAX + 1) and stay below 64 KB"
+#endif
+/* An answer waits while another task's crepe_log() sends (CREPE_TX_WAIT,
+ * crepe_txq.c): Zephyr and ESP32 sleep a tick; elsewhere it spins, which
+ * suits the RP2040's other core.  Under an RTOS on another port (STM32 or
+ * generic with FreeRTOS) define CREPE_TX_WAIT() to sleep (vTaskDelay(1)):
+ * a higher-priority task spinning on one core never lets the sender finish.
+ * The queue's lock: the port's interrupt lock (ESP32: the ISR-safe form of
+ * its spinlock); RP2040 on Arduino-Pico: a hardware spinlock too, as PRIMASK
+ * does not keep core 1 out (crepe_txq.c) */
+#if CREPE_TXQ && !defined(CREPE_TXQ_LOCK)
+#if defined(CREPE_PORT_RP2040) && defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)
+#define CREPE_TXQ_SPIN 1
+#elif defined(CREPE_PORT_ESP32)
+#define CREPE_TXQ_LOCK(s) do { (s) = 0; portENTER_CRITICAL_SAFE(&crepe_mux); } while (0)
+#define CREPE_TXQ_UNLOCK(s) do { (void)(s); portEXIT_CRITICAL_SAFE(&crepe_mux); } while (0)
+#else
+#define CREPE_TXQ_LOCK(s) CREPE_IRQ_SAVE(s)
+#define CREPE_TXQ_UNLOCK(s) CREPE_IRQ_RESTORE(s)
+#endif
+#endif
+#ifndef CREPE_TXQ_SPIN
+#define CREPE_TXQ_SPIN 0
+#endif
+
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "CREPE runtime assumes a little-endian target"
 #endif

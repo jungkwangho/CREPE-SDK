@@ -96,6 +96,9 @@ static void send_hello(uint8_t seq)
 void crepe_init(void)
 {
     last_seq = 0;
+#if CREPE_TXQ
+    crepe_txq_init();
+#endif
 #ifdef CREPE_INIT_HOOK
     CREPE_INIT_HOOK(); /* ESP32: the core dump's report, before the HELLO */
 #endif
@@ -502,7 +505,11 @@ void crepe_log(const char *text, uint16_t len)
         len = CREPE_FRAME_MAX - 1;
     /* not through crepe_buf: it may hold a request still arriving, or the
      * arguments of the running call (docs/protocol.md 2) */
+#if CREPE_TXQ
+    crepe_txq_log((const uint8_t *)text, (crepe_len_t)len);
+#else
     crepe_frame_send_from((const uint8_t *)text, (crepe_len_t)len, 0, CREPE_T_LOG);
+#endif
 }
 #endif
 

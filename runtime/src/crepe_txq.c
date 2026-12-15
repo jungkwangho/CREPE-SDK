@@ -1,0 +1,278 @@
+/* crepe_txq.c - the send queue (docs/protocol.md 5.7, 5.16).
+ *
+ * One sender at a time owns the transmitter.  A frame that cannot be sent at
+ * once - crepe_log() from an interrupt, or from a task while another sends -
+ * is put in a ring buffer instead, and the next owner sends it: crepe_poll(),
+ * an answer, or the next crepe_log() from a task.  Only whole frames go out,
+ * in the order they were queued, and the queue is emptied before an answer,
+ * so a LOG stays before the RET of the call that printed it.
+ *
+ * Records are [type][len][payload] and never wrap: one that does not fit
+ * before the end of the buffer starts again at 0, after a 0 byte (no record
+ * type is 0).  Space is taken and filled under the queue lock, so a record is
+ * complete once it can be seen; the owner sends it from the buffer and frees
+ * it after.  A full queue drops the frame and counts it: the count goes out
+ * as a LOST frame (5.16) once the frames queued before the drops are sent.
+ */
+#include "crepe.h"
+
+#if CREPE_ENABLED && CREPE_TXQ
+
+#include <string.h>
+
+/* ---- queue lock: excludes interrupts and the other core ----------------- */
+#if CREPE_TXQ_SPIN
+/* RP2040 (Arduino-Pico): PRIMASK masks this core only; core 1 (setup1/loop1)
+ * may log at the same moment (review #37 point 1) - a hardware spinlock */
+#include <hardware/sync.h>
+#include <pico/platform.h>
+static spin_lock_t *volatile spin;
+typedef uint32_t txq_irq_t;
+#define VIA_SPIN 0x80000000u /* the unlock takes the path the lock took (review #38 L4) */
+static txq_irq_t txq_lock(void)
+{
+    crepe_irq_t s;
+    spin_lock_t *l = spin;
+    if (l)
+        return spin_lock_blocking(l) | VIA_SPIN;
+    CREPE_IRQ_SAVE(s); /* before crepe_init: core 0 only (core1_refused) */
+    return s;
+}
+static void txq_unlock(txq_irq_t s)
+{
+    if (s & VIA_SPIN)
+        spin_unlock(spin, s & ~VIA_SPIN);
+    else
+        CREPE_IRQ_RESTORE(s);
+}
+/* without the spinlock (before crepe_init, or none was free) PRIMASK does
+ * not keep core 1 out: its output is dropped, not mixed */
+static uint8_t core1_refused(void)
+{
+    return !spin && get_core_num() != 0;
+}
+#define LOCK(s) ((s) = txq_lock())
+#define UNLOCK(s) txq_unlock(s)
+#else
+#define core1_refused() 0
+typedef crepe_irq_t txq_irq_t;
+#define LOCK(s) CREPE_TXQ_LOCK(s)
+#define UNLOCK(s) CREPE_TXQ_UNLOCK(s)
+#endif
+
+/* ---- in an interrupt: queue, never send (a port's mutex or a blocking
+ * write must not run there) ------------------------------------------------ */
+#if defined(CREPE_IN_ISR)
+/* the port's own (crepe_config.h) */
+#elif defined(CREPE_PORT_HOST)
+extern uint8_t crepe_host_in_isr;
+#define CREPE_IN_ISR() (crepe_host_in_isr != 0)
+#elif defined(CREPE_PORT_ZEPHYR)
+#include <zephyr/kernel.h>
+#define CREPE_IN_ISR() k_is_in_isr()
+#elif defined(CREPE_PORT_ESP32)
+#include "freertos/FreeRTOS.h"
+#define CREPE_IN_ISR() xPortInIsrContext()
+#elif defined(CREPE_CORTEX_M)
+static inline uint32_t txq_ipsr(void)
+{
+    uint32_t r;
+    __asm__ __volatile__("mrs %0, ipsr" : "=r"(r));
+    return r;
+}
+#define CREPE_IN_ISR() (txq_ipsr() != 0)
+#else
+#define CREPE_IN_ISR() 0
+#endif
+
+/* ---- waiting for the transmitter (an answer, while a task's crepe_log
+ * sends): let that task run - it may have a lower priority on one core ---- */
+#if defined(CREPE_TX_WAIT)
+/* the port's own */
+#elif defined(CREPE_PORT_ZEPHYR)
+#define CREPE_TX_WAIT() k_msleep(1)
+#elif defined(CREPE_PORT_ESP32)
+#include "freertos/task.h"
+#define CREPE_TX_WAIT() vTaskDelay(1)
+#else
+#define CREPE_TX_WAIT() ((void)0) /* the owner is on the other core */
+#endif
+
+#if defined(CREPE_PORT_ESP32) && defined(IRAM_ATTR)
+/* an ISR that runs while the flash cache is off (ESP_INTR_FLAG_IRAM) must
+ * call crepe_txq_log() itself: crepe_log() is in flash (review #38 L3) */
+#define TXQ_IRAM IRAM_ATTR
+#else
+#define TXQ_IRAM
+#endif
+
+#define QSIZE ((uint16_t)CREPE_TXQ_SIZE)
+
+static uint8_t q[CREPE_TXQ_SIZE];
+static volatile uint16_t qh;     /* where the next record goes */
+static volatile uint16_t qt;     /* the oldest record */
+static volatile uint16_t qn;     /* records in the queue */
+static volatile uint16_t lost;   /* frames dropped since the last LOST (stops at 65535) */
+static volatile uint8_t owned;   /* a sender owns the transmitter */
+
+void crepe_txq_init(void)
+{
+    txq_irq_t s;
+#if CREPE_TXQ_SPIN
+    if (!spin) {
+        int n = spin_lock_claim_unused(false);
+        if (n >= 0)
+            spin = spin_lock_instance((uint)n);
+    }
+#endif
+    /* what was queued before (a crepe_init again) is not sent */
+    LOCK(s);
+    qh = qt = qn = 0;
+    lost = 0;
+    owned = 0;
+    UNLOCK(s);
+}
+
+uint8_t TXQ_IRAM crepe_txq_put(uint8_t type, const uint8_t *p, crepe_len_t n)
+{
+    uint16_t need = (uint16_t)(n + 2), at = 0;
+    uint8_t ok = 1;
+    txq_irq_t s;
+    if (core1_refused())
+        return 0;
+    LOCK(s);
+    /* empty: from the start, so any record that fits the buffer fits (no
+     * record is out while qn is 0: the drain lowers it after the send) */
+    if (qn == 0)
+        qh = qt = 0;
+    if (qh >= qt && !(qh == qt && qn)) {  /* free: [qh, end) and [0, qt) */
+        if (QSIZE - qh >= need) {
+            at = qh;
+        } else if (qt >= need) {
+            if (qh < QSIZE)
+                q[qh] = 0;                    /* the rest of the buffer is skipped */
+            at = 0;
+        } else {
+            ok = 0;
+        }
+    } else if (qt - qh >= need) {         /* free: [qh, qt) */
+        at = qh;
+    } else {
+        ok = 0;
+    }
+    if (ok) {
+        q[at] = type;
+        q[at + 1] = (uint8_t)n;
+        memcpy(q + at + 2, p, n);
+        qh = (uint16_t)(at + need);
+        qn++;
+    } else if (lost != 0xFFFF) {
+        lost++;
+    }
+    UNLOCK(s);
+    return ok;
+}
+
+/* Send what is queued now; the caller owns the transmitter.  Only that:
+ * an interrupt that queues as fast as the wire empties would otherwise keep
+ * the sender here for ever (review #38 M1) - what it adds waits for the next
+ * sender, and the queue drops and counts the excess. */
+static void drain(void)
+{
+    uint16_t left;
+    txq_irq_t s0;
+    LOCK(s0);
+    left = qn;
+    UNLOCK(s0);
+    for (;;) {
+        uint8_t type;
+        uint8_t *rec;
+        uint16_t dropped;
+        txq_irq_t s;
+        LOCK(s);
+        dropped = 0;
+        rec = 0;
+        if (left && qn) {
+            if (qt >= QSIZE || q[qt] == 0)
+                qt = 0;
+            rec = q + qt;
+        } else {
+            /* the drops came after what was queued: said after it, once */
+            dropped = lost;
+            lost = 0;
+        }
+        UNLOCK(s);
+        if (!rec) {
+            if (dropped) {
+                uint8_t c[2];
+                c[0] = (uint8_t)dropped;
+                c[1] = (uint8_t)(dropped >> 8);
+                crepe_frame_out(c, 2, 0, CREPE_T_LOST);
+            }
+            return;
+        }
+        left--;
+        type = rec[0];
+        /* the record stays taken while it is sent: writers keep off it */
+        crepe_frame_out(rec + 2, rec[1], 0, type);
+        LOCK(s);
+        qt = (uint16_t)(qt + rec[1] + 2);
+        qn--;
+        UNLOCK(s);
+    }
+}
+
+static uint8_t try_own(void)
+{
+    uint8_t ok;
+    txq_irq_t s;
+    LOCK(s);
+    ok = !owned;
+    if (ok)
+        owned = 1;
+    UNLOCK(s);
+    return ok;
+}
+
+uint8_t crepe_tx_begin(uint8_t wait)
+{
+    while (!try_own()) {
+        if (!wait)
+            return 0;
+        CREPE_TX_WAIT();
+    }
+    drain();
+    return 1;
+}
+
+void crepe_tx_end(void)
+{
+    drain();
+    owned = 0;
+}
+
+void crepe_txq_poll(void)
+{
+    if (CREPE_IN_ISR())
+        return;
+    if (crepe_tx_begin(0))
+        crepe_tx_end();
+}
+
+void TXQ_IRAM crepe_txq_log(const uint8_t *text, crepe_len_t len)
+{
+    if (core1_refused())
+        return;
+    /* an interrupt, or another task sending: later, in order */
+    if (CREPE_IN_ISR() || !crepe_tx_begin(0)) {
+        (void)crepe_txq_put(CREPE_T_LOG, text, len);
+        return;
+    }
+    /* a task: what an interrupt queued goes first (begin), then this, now -
+     * also while a call runs (BUSY), when crepe_poll() does not (review #37
+     * point 2) */
+    crepe_frame_out(text, len, 0, CREPE_T_LOG);
+    crepe_tx_end();
+}
+
+#endif /* CREPE_ENABLED && CREPE_TXQ */

@@ -125,6 +125,10 @@ static void tx_block(const uint8_t *p, crepe_len_t run)
 void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
 {
     crepe_len_t i, start = 0;
+#if CREPE_TXQ
+    /* what is queued goes first, so a LOG stays before its call's RET */
+    crepe_tx_begin(1);
+#endif
     TX_LOCK();
     crepe_port_putc(0);
     for (i = 0; i < n; i++) {
@@ -140,6 +144,9 @@ void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
     crepe_port_putc(0);
     crepe_port_flush();
     TX_UNLOCK();
+#if CREPE_TXQ
+    crepe_tx_end();
+#endif
 }
 
 #if CREPE_LOG
@@ -166,7 +173,18 @@ static void tx_piece_block(const pieces_t *s, crepe_len_t at, crepe_len_t run)
         crepe_port_putc(piece_at(s, at++));
 }
 
+#if CREPE_TXQ
 void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq, uint8_t type)
+{
+    crepe_tx_begin(1);
+    crepe_frame_out(payload, plen, seq, type);
+    crepe_tx_end();
+}
+
+void crepe_frame_out(const uint8_t *payload, crepe_len_t plen, uint8_t seq, uint8_t type)
+#else
+void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq, uint8_t type)
+#endif
 {
     uint8_t hdr[3], crc2[2];
     uint16_t crc;
@@ -216,6 +234,9 @@ void crepe_poll(void)
     int16_t c;
 #ifdef CREPE_POLL_HOOK
     CREPE_POLL_HOOK(); /* ESP32, UNO R4: drop the copy of the report the shell has shown */
+#endif
+#if CREPE_TXQ
+    crepe_txq_poll(); /* what interrupts and other tasks queued */
 #endif
     while ((c = crepe_port_getc()) >= 0) {
         if (crepe_frame_feed((uint8_t)c))

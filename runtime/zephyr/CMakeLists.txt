@@ -32,7 +32,7 @@ get_filename_component(CREPE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set_property(GLOBAL PROPERTY CREPE_DIR "${CREPE_DIR}")
 
 zephyr_library_named(crepe)
-file(GLOB crepe_srcs "${CREPE_DIR}/src/*.c")
+file(GLOB crepe_srcs CONFIGURE_DEPENDS "${CREPE_DIR}/src/*.c")
 zephyr_library_sources(${crepe_srcs} "${CREPE_DIR}/ports/zephyr/crepe_port_zephyr.c")
 zephyr_include_directories("${CREPE_DIR}/src")
 # the crash report on Xtensa reads Zephyr's exception frame (its layout

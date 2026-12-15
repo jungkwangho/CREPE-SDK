@@ -18,7 +18,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RT = os.path.join(ROOT, "runtime")
-RT_SRC = [os.path.join(RT, "src", f) for f in ("crepe_frame.c", "crepe_core.c", "crepe_codec.c")]
+RT_SRC = [os.path.join(RT, "src", f) for f in ("crepe_frame.c", "crepe_core.c", "crepe_codec.c", "crepe_txq.c")]
 OUT = os.environ.get("CREPE_TEST_OUT") or os.path.join(ROOT, "build", "host")
 COVERAGE = os.environ.get("CREPE_COVERAGE") == "1"
 
@@ -111,6 +111,11 @@ def cmd_test():
          ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0"]),
         ("test_runtime_noreg", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_REG=0", "CREPE_MEM=0"]),
+        # the send queue off (crepe_log as before), and a small one
+        ("test_runtime_notxq", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_TXQ=0"]),
+        ("test_runtime_smallq", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_TXQ_SIZE=100"]),
         ("test_runtime_nomem", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_MEM=0", "CREPE_FRAME_MAX=200"]),
         # largest FRAME_MAX whose raw frame (FRAME_MAX + 4) still fits crepe_len_t = uint8_t
