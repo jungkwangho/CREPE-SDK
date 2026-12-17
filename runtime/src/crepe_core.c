@@ -28,7 +28,8 @@ static uint8_t last_seq; /* SEQ of the last CALL that was executed, 0 = none */
  * handlers. */
 static uint8_t is_dedup_type(uint8_t type)
 {
-    return type == CREPE_T_CALL || type == CREPE_T_REG_READ || type == CREPE_T_REG_WRITE;
+    return type == CREPE_T_CALL || type == CREPE_T_REG_READ || type == CREPE_T_REG_WRITE || type == CREPE_T_ALLOC ||
+           type == CREPE_T_FREE;
 }
 
 #if CREPE_RETAIN
@@ -40,7 +41,7 @@ static crepe_len_t retain_len;
     (CREPE_LOG ? CREPE_F_LOG : 0) | (CREPE_RETAIN ? CREPE_F_RETAIN : 0) | \
     (CREPE_MEM ? CREPE_F_MEM : 0) | (CREPE_I64 ? CREPE_F_I64 : 0) | \
     (CREPE_REG ? CREPE_F_REG : 0) | (CREPE_SAMPLE ? CREPE_F_SAMPLE : 0) | \
-    (CREPE_TRACE_ENABLED ? CREPE_F_TRACE : 0)))
+    (CREPE_TRACE_ENABLED ? CREPE_F_TRACE : 0) | (CREPE_ARENA_SIZE ? CREPE_F_ARENA : 0)))
 
 #if CREPE_USB_RESET
 uint8_t crepe_usb_reset_on;
@@ -97,10 +98,17 @@ static void send_hello(uint8_t seq)
 #if CREPE_SAMPLE
 static void smp_init(void);
 #endif
+#if CREPE_ARENA_SIZE
+static void arena_clear(void);
+#endif
+
 
 void crepe_init(void)
 {
     last_seq = 0;
+#if CREPE_ARENA_SIZE
+    arena_clear(); /* the shell drops its board variables at this HELLO (review #49 L1) */
+#endif
 #if CREPE_TXQ
     crepe_txq_init();
 #endif
@@ -134,6 +142,143 @@ static void refuse(uint8_t seq, uint8_t code, uint8_t ndetail, uint16_t detail)
     last_seq = 0;
     err(seq, code, ndetail, detail, 0);
 }
+
+#if CREPE_ARENA_SIZE
+/* The arena (docs/protocol.md 5.10): objects at offsets in one block, a
+ * handle each; size 0 = a free handle.  At most CREPE_HANDLES objects, so
+ * a first fit over the gaps between them is cheap. */
+#ifdef CREPE_ARENA_MEM
+#define ARENA CREPE_ARENA_MEM
+#else
+static uint8_t arena_mem[CREPE_ARENA_SIZE] __attribute__((aligned(8)));
+#define ARENA arena_mem
+#endif
+static struct {
+    uint16_t off, size;
+} arena_obj[CREPE_HANDLES];
+
+static void arena_clear(void) { memset(arena_obj, 0, sizeof arena_obj); }
+
+uint8_t *crepe_arena_ptr(uint16_t handle, uint16_t *size)
+{
+    if (handle >= CREPE_HANDLES || !arena_obj[handle].size)
+        return 0;
+    if (size)
+        *size = arena_obj[handle].size;
+    return ARENA + arena_obj[handle].off;
+}
+
+/* the object ending nearest above `at` (the end of the gap starting there) */
+static uint16_t gap_end(uint16_t at)
+{
+    uint16_t end = CREPE_ARENA_SIZE, k;
+    for (k = 0; k < CREPE_HANDLES; k++)
+        if (arena_obj[k].size && arena_obj[k].off >= at && arena_obj[k].off < end)
+            end = arena_obj[k].off;
+    return end;
+}
+
+/* every gap's start: 0 and each object's end; `largest`/`total` free */
+static int32_t arena_fit(uint16_t size, uint8_t align, uint16_t *largest, uint16_t *total)
+{
+    int32_t best = -1;
+    int16_t k;
+    *largest = *total = 0;
+    for (k = -1; k < (int16_t)CREPE_HANDLES; k++) {
+        uint16_t at, end, a;
+        if (k >= 0 && !arena_obj[k].size)
+            continue;
+        at = k < 0 ? 0 : (uint16_t)(arena_obj[k].off + arena_obj[k].size);
+        if (k < 0 && gap_end(0) == 0)
+            continue;
+        end = gap_end(at);
+        if (end <= at)
+            continue;
+        *total = (uint16_t)(*total + (end - at));
+        if (end - at > *largest)
+            *largest = (uint16_t)(end - at);
+        /* aligned in memory, not just in offset (the block may not be) */
+        a = (uint16_t)(((uintptr_t)(ARENA + at) + align - 1u) / align * align - (uintptr_t)ARENA);
+        if (a >= at && (uint32_t)a + size <= end && (best < 0 || a < best))
+            best = a;
+    }
+    return best;
+}
+
+/* ALLOC: size u16 + align u8 -> handle u16 + addr u32 (zeroed) */
+static void do_alloc(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    uint16_t size, largest, total, h;
+    uint8_t align;
+    int32_t at;
+    if (resent(seq))
+        return;
+    if (plen != 3) {
+        refuse(seq, CREPE_E_ARGS, 0, 0);
+        return;
+    }
+    size = get16(p);
+    align = p[2] ? p[2] : (uint8_t)(sizeof(void *) < 8 ? 8 : sizeof(void *));
+    if (!size || align > 16 || (align & (align - 1u))) {
+        refuse(seq, CREPE_E_ARGS, 0, 0);
+        return;
+    }
+    for (h = 0; h < CREPE_HANDLES && arena_obj[h].size; h++) {
+    }
+    at = arena_fit(size, align, &largest, &total);
+    if (h == CREPE_HANDLES || at < 0) {
+        /* no handle left reads as no room: free and largest say which */
+        last_seq = 0;
+        p[0] = CREPE_E_ARENA_FULL;
+        put16(p + 1, size);
+        put16(p + 3, total);
+        put16(p + 5, h == CREPE_HANDLES ? 0 : largest);
+        reply(7, seq, CREPE_T_ERR, 0);
+        return;
+    }
+    arena_obj[h].off = (uint16_t)at;
+    arena_obj[h].size = size;
+    memset(ARENA + at, 0, size);
+    last_seq = seq;
+    p[0] = 0;
+    put16(p + 1, h);
+    put32(p + 3, CREPE_PTR_TO_ADDR(ARENA + at));
+    reply(7, seq, CREPE_T_RET, 1);
+}
+
+/* FREE: handle u16; 0xFFFF frees every object */
+static void do_free(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    uint16_t h;
+    if (resent(seq))
+        return;
+    if (plen != 2) {
+        refuse(seq, CREPE_E_ARGS, 0, 0);
+        return;
+    }
+    h = get16(p);
+    if (h == 0xFFFF) {
+        arena_clear();
+    } else if (!crepe_arena_ptr(h, 0)) {
+        refuse(seq, CREPE_E_BAD_HANDLE, 2, h);
+        return;
+    } else {
+        arena_obj[h].size = 0;
+    }
+    last_seq = seq;
+    p[0] = 0;
+    reply(1, seq, CREPE_T_RET, 1);
+}
+#else
+uint8_t *crepe_arena_ptr(uint16_t handle, uint16_t *size)
+{
+    (void)handle;
+    (void)size;
+    return 0;
+}
+#endif
 
 static void do_call(uint8_t seq, crepe_len_t plen)
 {
@@ -749,6 +894,9 @@ void crepe_dispatch(void)
 #if CREPE_TRACE_ENABLED
         crepe_trace_ctl(0, 0, 0);
 #endif
+#if CREPE_ARENA_SIZE
+        arena_clear(); /* the last session's objects */
+#endif
         send_hello(seq);
         break;
     case CREPE_T_PING:
@@ -757,6 +905,14 @@ void crepe_dispatch(void)
     case CREPE_T_CALL:
         do_call(seq, plen);
         break;
+#if CREPE_ARENA_SIZE
+    case CREPE_T_ALLOC:
+        do_alloc(seq, plen);
+        break;
+    case CREPE_T_FREE:
+        do_free(seq, plen);
+        break;
+#endif
 #if CREPE_MEM
     case CREPE_T_MEM_READ:
     case CREPE_T_MEM_WRITE:

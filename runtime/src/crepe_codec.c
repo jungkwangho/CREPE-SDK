@@ -48,10 +48,36 @@ const uint8_t *rpc_get_bytes(rpc_args_t *a, uint8_t *len)
     return p;
 }
 
+/* An arena object by its handle (u16), `need` bytes at least; else bad. */
+static uint8_t *arena_arg(rpc_args_t *a, uint16_t need, uint16_t *size)
+{
+    uint16_t sz = 0;
+    uint8_t *p = crepe_arena_ptr(rpc_get_u16(a), &sz);
+    if (!p || sz < need)
+        a->bad = 1;
+    if (size)
+        *size = p ? sz : 0;
+    return p;
+}
+
+/* an arena object as a C string: its NUL must lie inside it */
+static const char *arena_str(rpc_args_t *a)
+{
+    uint16_t sz, i;
+    const uint8_t *p = arena_arg(a, 1, &sz);
+    for (i = 0; p && i < sz; i++)
+        if (!p[i])
+            return (const char *)p;
+    a->bad = 1;
+    return "";
+}
+
 const char *rpc_get_str(rpc_args_t *a)
 {
     uint8_t n;
     const uint8_t *p = rpc_get_bytes(a, &n);
+    if (n == 0 && !a->bad) /* n 0 + handle: a board variable (protocol.md 7.3) */
+        return arena_str(a);
     if (n == 0 || p[n - 1] != 0) { /* PC must send the terminating NUL */
         a->bad = 1;
         return "";
@@ -69,17 +95,77 @@ void rpc_get_ref(rpc_args_t *a, void *dst, uint8_t n)
 }
 
 /* a byte buffer the function may write: it stays in crepe_buf */
+/* T *: tag 0x00 + a copy of the object, taken into `local`; tag 0x01 +
+ * handle: the arena object itself (nothing comes back in the RET for it:
+ * the stub compares the pointer with `local`) */
+void *rpc_get_refp(rpc_args_t *a, void *local, uint8_t n)
+{
+    uint8_t tag = rpc_get_u8(a);
+    if (tag == 0x01) {
+        uint8_t *p = arena_arg(a, n, 0);
+        return p ? (void *)p : local;
+    }
+    if (tag != 0x00)
+        a->bad = 1;
+    take(a, local, n);
+    return local;
+}
+
 uint8_t *rpc_get_buf(rpc_args_t *a, uint8_t *len)
 {
     uint8_t n;
     const uint8_t *p;
-    if (rpc_get_u8(a) != 0x02)
+    uint8_t tag = rpc_get_u8(a);
+    if (tag == 0x01) {
+        /* a board array: the function writes into it, nothing comes back
+         * (n 0: nothing to park or send) */
+        uint8_t *q = arena_arg(a, 1, 0);
+        *len = 0;
+        return q ? q : crepe_buf;
+    }
+    if (tag != 0x02)
         a->bad = 1;
     p = rpc_get_bytes(a, &n);
     if (n == 0)
         a->bad = 1;
     *len = n;
     return (uint8_t *)p;
+}
+
+/* A struct's pointer field (docs/protocol.md 7.6): n u8 + n bytes after
+ * the object, n = 0 for NULL.  The field points at the bytes in the
+ * receive buffer, for the call. */
+uint8_t *rpc_get_pdata(rpc_args_t *a, uint8_t *len)
+{
+    uint8_t n;
+    const uint8_t *p;
+    if (a->n && a->p[0] == 0xFF) { /* 0xFF + handle: a board variable */
+        a->p++;
+        a->n--;
+        if (len) *len = 0; /* nothing to park or send back */
+        return arena_arg(a, 1, 0);
+    }
+    p = rpc_get_bytes(a, &n);
+    if (len) *len = n;
+    return n ? (uint8_t *)p : 0;
+}
+
+/* a `const char *` field: its NUL must have come too.  A failed read gives
+ * n 0 and so NULL from rpc_get_pdata (with bad set): p[n - 1] is safe. */
+const char *rpc_get_pstr(rpc_args_t *a)
+{
+    uint8_t n;
+    if (a->n && a->p[0] == 0xFF) {
+        a->p++;
+        a->n--;
+        return arena_str(a);
+    }
+    const uint8_t *p = rpc_get_pdata(a, &n);
+    if (p && p[n - 1] != 0) {
+        a->bad = 1;
+        return 0;
+    }
+    return (const char *)p;
 }
 
 /* The RET is built in crepe_buf where the arguments were: writing the

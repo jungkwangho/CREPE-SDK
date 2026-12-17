@@ -110,10 +110,27 @@ typedef uint16_t crepe_len_t;
 #endif
 #endif
 
-/* Not implemented in phase 1 - must stay 0 (docs/protocol.md 5.8-5.10). */
+/* The arena (docs/protocol.md 5.10): board memory the shell's `board`
+ * variables live in, past the call that used them.  1 KB on 32-bit boards;
+ * AVR has 2-2.5 KB of RAM: off unless the build sets a size.  Up to 65535
+ * bytes; CREPE_HANDLES objects at a time (at most 255). */
+#ifndef CREPE_ARENA_SIZE
+#if defined(CREPE_PORT_AVR) || defined(CREPE_PORT_GENERIC)
+/* GENERIC: the shell reads board variables with MEM_READ, which needs the
+ * RAM window such a build may not have */
 #define CREPE_ARENA_SIZE 0
+#else
+#define CREPE_ARENA_SIZE 1024
+#endif
+#endif
+#ifndef CREPE_HANDLES
+#define CREPE_HANDLES (CREPE_ARENA_SIZE ? 16 : 0)
+#endif
+#if CREPE_ARENA_SIZE > 65535 || CREPE_HANDLES > 255 || (CREPE_ARENA_SIZE && !CREPE_HANDLES)
+#error "CREPE_ARENA_SIZE is at most 65535 and needs 1..255 CREPE_HANDLES"
+#endif
+/* Not implemented yet - must stay 0 (docs/protocol.md 5.8-5.9). */
 #define CREPE_STREAM_SLOTS 0
-#define CREPE_HANDLES 0
 #define CREPE_WDT 0
 
 /* PC-driven reset over native USB (docs/protocol.md 6, USB_RESET): the PC
@@ -127,6 +144,11 @@ typedef uint16_t crepe_len_t;
  *     itself builds with -DCREPE_USB_RESET=0.  (Not tested with USBCON:
  *     <avr/io.h> defines it, and crepe_core.c, which sets the HELLO bit,
  *     does not include it.)
+ *   - STM32 on the STM32duino core with USB CDC as Serial: only when the
+ *     build sets -DCREPE_USB_RESET=1 (the Black Pill F411 example does; not
+ *     yet run on a board, review #50 M1).  The core takes SET_LINE_CODING in
+ *     its USB interrupt and HAL_SYSTICK_Callback (1 ms) checks, so the sketch
+ *     must not define HAL_SYSTICK_Callback itself.
  *   - Zephyr with a USB CDC ACM UART as the link (ports/zephyr): a k_timer
  *     reads the line coding the USB stack keeps.
  * Elsewhere the RESET button stops a call. */
@@ -150,6 +172,12 @@ typedef uint16_t crepe_len_t;
 #else
 #define CREPE_USB_RESET 0
 #endif
+#endif
+/* HALv2 series call another SysTick hook: refused rather than a HELLO bit
+ * that promises a reset nothing does */
+#if CREPE_USB_RESET && defined(ARDUINO_ARCH_STM32) && \
+    (!defined(USBCON) || !defined(USBD_USE_CDC) || defined(DISABLE_GENERIC_SERIALUSB) || defined(USE_HALV2_DRIVER))
+#error "CREPE_USB_RESET on STM32duino needs USB CDC as Serial (PIO_FRAMEWORK_ARDUINO_ENABLE_CDC) and a HAL with HAL_SYSTICK_Callback"
 #endif
 #if CREPE_USB_RESET && defined(CREPE_PORT_RENESAS) && !(defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOR4_MINIMA))
 #error "CREPE_USB_RESET works on the UNO R4 Minima only (the R4 WiFi's USB goes through its ESP32-S3)"
@@ -306,6 +334,8 @@ void crepe_esp_crash_poll(void);
 #define CREPE_RAM_END 0x20008000u /* RA4M1: 32 KB */
 #elif defined(STM32F401xE)
 #define CREPE_RAM_END 0x20018000u /* 96 KB */
+#elif defined(STM32F411xE)
+#define CREPE_RAM_END 0x20020000u /* 128 KB (F411CC / CE, Black Pill) */
 #elif defined(STM32F103xB) || defined(STM32F103x8)
 #define CREPE_RAM_END 0x20005000u /* 20 KB (F103C8 / CB) */
 #else
@@ -359,6 +389,9 @@ typedef uint8_t crepe_irq_t;
 #define CREPE_RAM_END (CREPE_RAM_START + CREPE_HOST_RAM_SIZE)
 extern uint8_t crepe_host_ram[];
 #define CREPE_ADDR_TO_PTR(a) (crepe_host_ram + ((a) - CREPE_RAM_START))
+/* the arena is the top of the virtual RAM, so MEM_READ reaches it */
+#define CREPE_ARENA_MEM (crepe_host_ram + CREPE_HOST_RAM_SIZE - CREPE_ARENA_SIZE)
+#define CREPE_PTR_TO_ADDR(p) (CREPE_RAM_START + (uint32_t)((const uint8_t *)(p) - crepe_host_ram))
 #define CREPE_IRQ_SAVE(s) ((s) = 0)
 #define CREPE_IRQ_RESTORE(s) ((void)(s))
 typedef uint8_t crepe_irq_t;
@@ -512,6 +545,20 @@ extern uint8_t crepe_host_reg_bus_error;
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "CREPE runtime assumes a little-endian target"
+#endif
+
+/* the address the PC uses for a pointer (MEM_READ, ALLOC's answer) */
+#ifndef CREPE_PTR_TO_ADDR
+#define CREPE_PTR_TO_ADDR(p) ((uint32_t)(uintptr_t)(p))
+#endif
+#if defined(CREPE_PORT_HOST) && CREPE_ARENA_SIZE >= CREPE_HOST_RAM_SIZE
+#error "CREPE_ARENA_SIZE must leave part of CREPE_HOST_RAM_SIZE"
+#endif
+
+/* an ALLOC whose answer is lost and cannot be sent again would leave an
+ * object no handle on the PC frees (review #49) */
+#if CREPE_ARENA_SIZE && !CREPE_RETAIN
+#error "CREPE_ARENA_SIZE needs CREPE_RETAIN=1"
 #endif
 
 #endif /* CREPE_CONFIG_H */

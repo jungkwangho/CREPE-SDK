@@ -1,6 +1,7 @@
 /* Example "logic" file for the host build (crepe-sim): no hardware headers. */
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 #include "logic.h"
 #include "crepe_host.h"
@@ -133,3 +134,38 @@ const point_t *ram_point(void)
     memcpy(crepe_host_ram + 16, &p, sizeof p);
     return (const point_t *)(uintptr_t)0x20000010u;
 }
+
+/* "name:level" into m.out (the shell sends the whole array it names):
+ * the length written; 255 when out is NULL. */
+uint8_t msg_fmt(msg_t m)
+{
+    if (!m.out) return 255;
+    return (uint8_t)sprintf(m.out, "%s:%u", m.name ? m.name : "?", m.level);
+}
+
+/* The same through a pointer, and the level goes up. */
+void msg_bump(msg_t *m)
+{
+    m->level++;
+    if (m->out) sprintf(m->out, "%s:%u", m->name ? m->name : "?", m->level);
+}
+
+/* The buffer field back as the return value: the stub reads it where the
+ * buffer moved to. */
+char *msg_into(msg_t m)
+{
+    if (m.out) sprintf(m.out, "<%s>", m.name ? m.name : "?");
+    return m.out;
+}
+
+/* Functions that keep a pointer past the call, as a driver keeps its
+ * buffer: give them a board variable (`board char nm[8]`), whose memory
+ * lives on; a copy sent with the call is gone when it returns. */
+static const char *kept_name;
+void name_keep(const char *s) { kept_name = s; }
+const char *name_kept(void) { return kept_name ? kept_name : "(none)"; }
+
+static point_t *watched;
+void point_watch(point_t *p) { watched = p; }
+/* Moves the watched point one step right. */
+void point_tick(void) { if (watched) watched->x++; }

@@ -21,10 +21,11 @@
  *           (TinyUSB in the USB interrupt); opening it does not reset the
  *           board; the PC resets it with CREPE_RESET_BAUD (an FspTimer
  *           checks).  WiFi: Serial goes through the on-board ESP32-S3.
- *   STM32:  STM32 Arduino core (STM32duino), e.g. Blue Pill (STM32F103C8):
- *           Serial = USB CDC on PA11/PA12 (build with
- *           PIO_FRAMEWORK_ARDUINO_ENABLE_CDC and USBCON); opening it does not
- *           reset the board.
+ *   STM32:  STM32 Arduino core (STM32duino), e.g. Black Pill (STM32F411CE),
+ *           Blue Pill (STM32F103C8): Serial = USB CDC on PA11/PA12 (build
+ *           with PIO_FRAMEWORK_ARDUINO_ENABLE_CDC); opening it does not reset
+ *           the board; the PC resets it with CREPE_RESET_BAUD (SysTick
+ *           checks, CREPE_USB_RESET below).
  *
  * Sketch:
  *     #include <crepe.h>
@@ -133,6 +134,26 @@ static void crepe_usb_reset_start(void)
         crepe_usb_reset_on = 1;
     }
 }
+#elif CREPE_USB_RESET && defined(ARDUINO_ARCH_STM32)
+/* STM32duino: the core stores the PC's SET_LINE_CODING in its USB interrupt
+ * (Serial.baud() changes even while a called function never returns).  The
+ * HAL calls HAL_SYSTICK_Callback from SysTick once per millisecond; it sees
+ * the reset baud held for 64 ticks (as on the ATmega32U4, review #10 M1) and
+ * resets the chip.  BOOT0 is low, so the sketch starts again (the ROM DFU
+ * bootloader only with BOOT0 held).  The reset drops the USB pull-up (F4's
+ * OTG; on the F103 the core pulls D+ low at start), so the PC sees the port
+ * go.  A sketch with its own HAL_SYSTICK_Callback: -DCREPE_USB_RESET=0. */
+void HAL_SYSTICK_Callback(void)
+{
+    static uint8_t held;
+    if (!crepe_usb_reset_on || Serial.baud() != CREPE_RESET_BAUD) {
+        held = 0;
+    } else if (++held >= 64) {
+        NVIC_SystemReset();
+    }
+}
+
+static void crepe_usb_reset_start(void) { crepe_usb_reset_on = 1; }
 #elif CREPE_USB_RESET
 /* The core runs TinyUSB from a timer interrupt, so the PC's SET_LINE_CODING
  * is taken in even while a called function never returns; this timer, also

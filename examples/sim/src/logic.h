@@ -18,6 +18,13 @@ struct sensor {
     point_t pos;
 };
 
+/* pointer fields: a string in, a buffer the function writes (protocol.md 7.6) */
+typedef struct {
+    const char *name;
+    uint8_t level;
+    char *out;
+} msg_t;
+
 void trace_steps(uint8_t n);
 
 #endif

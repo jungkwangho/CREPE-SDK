@@ -71,6 +71,10 @@ void rpc_get_raw(rpc_args_t *a, void *dst, uint8_t n);      /* a struct by value
 void rpc_get_ref(rpc_args_t *a, void *dst, uint8_t n);      /* tag 0x00 + the object */
 uint8_t *rpc_get_buf(rpc_args_t *a, uint8_t *len);          /* tag 0x02 + n + bytes */
 uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n);             /* move a buffer to the end of crepe_buf */
+uint8_t *crepe_arena_ptr(uint16_t handle, uint16_t *size); /* an arena object, 0 if none */
+void *rpc_get_refp(rpc_args_t *a, void *local, uint8_t n);  /* T *: a copy in local (0x00) or an arena object (0x01) */
+uint8_t *rpc_get_pdata(rpc_args_t *a, uint8_t *len);        /* a struct's pointer field: n + bytes, 0 = NULL */
+const char *rpc_get_pstr(rpc_args_t *a);                    /* the same, a C string */
 void rpc_set_raw(rpc_ret_t *r, const void *v, uint8_t n);
 /* returned pointers (docs/protocol.md 7.5): a C string's text, cut short to
  * leave `after` bytes for the pointer arguments' results and read no
