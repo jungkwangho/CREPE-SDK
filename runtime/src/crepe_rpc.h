@@ -70,7 +70,12 @@ double rpc_get_f64(rpc_args_t *a);
 void rpc_get_raw(rpc_args_t *a, void *dst, uint8_t n);      /* a struct by value */
 void rpc_get_ref(rpc_args_t *a, void *dst, uint8_t n);      /* tag 0x00 + the object */
 uint8_t *rpc_get_buf(rpc_args_t *a, uint8_t *len);          /* tag 0x02 + n + bytes */
-uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n);             /* move a buffer to the end of crepe_buf */
+uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n);
+#if CREPE_STREAM_SLOTS
+/* runtime-internal: the end of the buffer the running call's answer is
+ * built in (crepe_buf for a CALL, the scheduler's own for a STREAM run) */
+extern uint8_t *rpc_park_end;
+#endif             /* move a buffer to the end of crepe_buf */
 uint8_t *crepe_arena_ptr(uint16_t handle, uint16_t *size); /* an arena object, 0 if none */
 void *rpc_get_refp(rpc_args_t *a, void *local, uint8_t n);  /* T *: a copy in local (0x00) or an arena object (0x01) */
 uint8_t *rpc_get_pdata(rpc_args_t *a, uint8_t *len);        /* a struct's pointer field: n + bytes, 0 = NULL */

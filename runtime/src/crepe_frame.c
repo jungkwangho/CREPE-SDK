@@ -238,6 +238,9 @@ void crepe_poll(void)
 #if CREPE_SAMPLE
     crepe_sample_poll(); /* a sample when its time has come; batches to the queue */
 #endif
+#if CREPE_STREAM_SLOTS
+    crepe_stream_poll(); /* STREAM functions whose time has come */
+#endif
 #if CREPE_TXQ
     crepe_txq_poll(); /* what interrupts and other tasks queued */
 #endif

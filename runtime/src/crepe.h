@@ -3,7 +3,15 @@
 #define CREPE_H
 
 #include <stdint.h>
+#include <stdarg.h>
 #include "crepe_config.h"
+
+/* printf-style checking where the compiler has it */
+#if defined(__GNUC__) || defined(__clang__)
+#define CREPE_PRINTF_(f, a) __attribute__((format(printf, f, a)))
+#else
+#define CREPE_PRINTF_(f, a)
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,7 +24,7 @@ enum {
     CREPE_T_HELLO = 0x01, CREPE_T_PING = 0x02, CREPE_T_PONG = 0x03,
     CREPE_T_CALL = 0x10, CREPE_T_BUSY = 0x11, CREPE_T_RET = 0x12,
     CREPE_T_ERR = 0x13, CREPE_T_LOG = 0x14, CREPE_T_LOST = 0x15,
-    CREPE_T_STREAM = 0x20, CREPE_T_DATA = 0x21,
+    CREPE_T_STREAM = 0x20, CREPE_T_DATA = 0x21, CREPE_T_SIM_SET = 0x60,
     CREPE_T_ALLOC = 0x30, CREPE_T_FREE = 0x31,
     CREPE_T_MEM_READ = 0x40, CREPE_T_MEM_WRITE = 0x41,
     CREPE_T_REG_RANGES = 0x42, CREPE_T_REG_READ = 0x43, CREPE_T_REG_WRITE = 0x44,
@@ -36,7 +44,7 @@ enum {
     CREPE_F_ARENA = 1u << 0, CREPE_F_STREAM = 1u << 1, CREPE_F_LOG = 1u << 2,
     CREPE_F_RETAIN = 1u << 3, CREPE_F_MEM = 1u << 4, CREPE_F_I64 = 1u << 5,
     CREPE_F_WDT = 1u << 6, CREPE_F_USB_RESET = 1u << 7, CREPE_F_REG = 1u << 8,
-    CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10
+    CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10, CREPE_F_SIM = 1u << 11
 };
 
 #if CREPE_ENABLED
@@ -51,8 +59,21 @@ void crepe_poll(void);
  * from an interrupt.  From another task than crepe_poll()'s only where the
  * port locks whole frames (CREPE_TX_LOCK, crepe_config.h: ESP-IDF does). */
 void crepe_log(const char *text, uint16_t len);
+/* printf into one LOG frame: crepe_logf("rpm %d", rpm).  At most
+ * CREPE_LOG_LINE - 1 bytes (the rest is cut), formatted on the caller's
+ * stack; a trailing newline is dropped (the shell shows a line per frame).
+ * From wherever crepe_log() may be called. */
+void crepe_logf(const char *fmt, ...) CREPE_PRINTF_(1, 2);
+void crepe_vlogf(const char *fmt, va_list ap);
 #else
 static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
+static inline void crepe_logf(const char *fmt, ...) { (void)fmt; }
+static inline void crepe_vlogf(const char *fmt, va_list ap) { (void)fmt; (void)ap; }
+#endif
+
+#if CREPE_SIM
+/* crepe-sim's mock HAL (ports/host/crepe_mock_arduino.c): SIM_SET */
+void crepe_sim_set(uint8_t kind, uint8_t pin, uint16_t value);
 #endif
 
 #if CREPE_TRACE_ENABLED
@@ -120,6 +141,9 @@ void crepe_txq_log(const uint8_t *text, crepe_len_t len);
 #if CREPE_SAMPLE
 void crepe_sample_poll(void); /* crepe_poll() calls it */
 #endif
+#if CREPE_STREAM_SLOTS
+void crepe_stream_poll(void); /* crepe_poll() calls it */
+#endif
 uint16_t crepe_crc16(const uint8_t *p, crepe_len_t n);
 /* Run the frame currently in crepe_buf. */
 void crepe_dispatch(void);
@@ -134,6 +158,8 @@ extern uint8_t crepe_usb_reset_on;
 static inline void crepe_init(void) {}
 static inline void crepe_poll(void) {}
 static inline void crepe_log(const char *t, uint16_t n) { (void)t; (void)n; }
+static inline void crepe_logf(const char *fmt, ...) { (void)fmt; }
+static inline void crepe_vlogf(const char *fmt, va_list ap) { (void)fmt; (void)ap; }
 static inline void crepe_begin(uint32_t baud) { (void)baud; }
 static inline void crepe_start(uint32_t baud) { (void)baud; }
 #endif
@@ -195,5 +221,37 @@ static inline void crepe_trace_ld_(const char *n, long double v) { crepe_trace_f
 #endif
 #else
 #define CREPE_TRACE(name, v) ((void)sizeof(v))
+#endif
+
+/* Arduino: CrepeLog is a Print stream whose lines go to the shell as LOG
+ * frames - CrepeLog.println(x), CrepeLog.printf(...) where the core's Print
+ * has printf.  A line goes when it ends ('\n') or CREPE_LOG_LINE - 1 bytes
+ * fill it; Serial.print beside the link still shows as loose [log] text,
+ * but not from interrupts or other tasks while a frame is being sent.
+ * One line buffer: for one task (the loop).  Written from two at once
+ * (ESP32 tasks, RP2040 core 1) the lines mix, but nothing outside the
+ * buffer is written.  With LOG off (AVR default) or CREPE compiled out
+ * (CREPE_ENABLED=0), CrepeLog drops what it gets: the sketch still builds. */
+#if defined(__cplusplus) && defined(ARDUINO) && !(CREPE_ENABLED && CREPE_LOG)
+#include <Print.h>
+class CrepeLogClass : public Print {
+public:
+    size_t write(uint8_t) override { return 1; }
+    size_t write(const uint8_t *, size_t n) override { return n; }
+    using Print::write;
+};
+static CrepeLogClass CrepeLog;
+#elif defined(__cplusplus) && defined(ARDUINO)
+#include <Print.h>
+class CrepeLogClass : public Print {
+public:
+    size_t write(uint8_t c) override;
+    size_t write(const uint8_t *p, size_t n) override;
+    using Print::write;
+private:
+    char line_[CREPE_LOG_LINE];
+    uint16_t n_ = 0;
+};
+extern CrepeLogClass CrepeLog;
 #endif
 #endif /* CREPE_H */

@@ -23,13 +23,13 @@ static uint8_t last_seq; /* SEQ of the last CALL that was executed, 0 = none */
 
 /* Requests whose retransmission must not run twice (docs/protocol.md 3):
  * CALL, and the register accesses (a register read may clear what it
- * reads, a write may push into a FIFO).  ALLOC / FREE / STREAM join them
- * when they are implemented (stage 4) - add them here, not just in their
- * handlers. */
+ * reads, a write may push into a FIFO), ALLOC / FREE and STREAM (its start
+ * runs the function once and takes a slot) - a new one goes here, not just
+ * in its handler. */
 static uint8_t is_dedup_type(uint8_t type)
 {
     return type == CREPE_T_CALL || type == CREPE_T_REG_READ || type == CREPE_T_REG_WRITE || type == CREPE_T_ALLOC ||
-           type == CREPE_T_FREE;
+           type == CREPE_T_FREE || type == CREPE_T_STREAM;
 }
 
 #if CREPE_RETAIN
@@ -41,7 +41,8 @@ static crepe_len_t retain_len;
     (CREPE_LOG ? CREPE_F_LOG : 0) | (CREPE_RETAIN ? CREPE_F_RETAIN : 0) | \
     (CREPE_MEM ? CREPE_F_MEM : 0) | (CREPE_I64 ? CREPE_F_I64 : 0) | \
     (CREPE_REG ? CREPE_F_REG : 0) | (CREPE_SAMPLE ? CREPE_F_SAMPLE : 0) | \
-    (CREPE_TRACE_ENABLED ? CREPE_F_TRACE : 0) | (CREPE_ARENA_SIZE ? CREPE_F_ARENA : 0)))
+    (CREPE_TRACE_ENABLED ? CREPE_F_TRACE : 0) | (CREPE_ARENA_SIZE ? CREPE_F_ARENA : 0) | \
+    (CREPE_STREAM_SLOTS ? CREPE_F_STREAM : 0) | (CREPE_SIM ? CREPE_F_SIM : 0)))
 
 #if CREPE_USB_RESET
 uint8_t crepe_usb_reset_on;
@@ -98,6 +99,9 @@ static void send_hello(uint8_t seq)
 #if CREPE_SAMPLE
 static void smp_init(void);
 #endif
+#if CREPE_STREAM_SLOTS
+static void st_clear(void);
+#endif
 #if CREPE_ARENA_SIZE
 static void arena_clear(void);
 #endif
@@ -114,6 +118,9 @@ void crepe_init(void)
 #endif
 #if CREPE_SAMPLE
     smp_init();
+#endif
+#if CREPE_STREAM_SLOTS
+    st_clear();
 #endif
 #ifdef CREPE_INIT_HOOK
     CREPE_INIT_HOOK(); /* ESP32: the core dump's report, before the HELLO */
@@ -323,7 +330,16 @@ static void do_call(uint8_t seq, crepe_len_t plen)
     r.end = p + (CREPE_FRAME_MAX - 1);
     r.bad = 0;
     t0 = crepe_micros();
+#if CREPE_STREAM_SLOTS
+    {   /* a CALL from a STREAM function's crepe_poll() parks in crepe_buf */
+        uint8_t *pe = rpc_park_end;
+        rpc_park_end = crepe_buf + sizeof crepe_buf;
+        rc = (uint8_t)stub(fn, &a, &r);
+        rpc_park_end = pe;
+    }
+#else
     rc = (uint8_t)stub(fn, &a, &r);
+#endif
     t0 = crepe_micros() - t0;
     if (rc == RPC_OK && r.bad)
         rc = CREPE_E_TOO_BIG;
@@ -335,6 +351,214 @@ static void do_call(uint8_t seq, crepe_len_t plen)
     put32(p + 1, t0);
     reply((crepe_len_t)(r.p - p), seq, CREPE_T_RET, 1);
 }
+
+#if CREPE_STREAM_SLOTS
+/* ---- the scheduler (docs/protocol.md 5.8-5.9) ----------------------------
+ * A slot calls its function from crepe_poll() when the period has passed,
+ * with the arguments STREAM gave, and sends the result in a DATA frame
+ * (slot, sample, ts_us, dropped, then what a RET carries after exec_us).
+ * The run is laid out in st_buf as a CALL's in crepe_buf: the arguments 3
+ * bytes before the result, so a stub that reads them all before it writes
+ * works the same; the DATA header is written over them after the call. */
+static struct st_slot {
+    uint32_t period, next, runs, count;
+    uint16_t fid, sample;
+    uint8_t on, alen, dropped;
+    uint8_t args[CREPE_STREAM_ARGS];
+} st[CREPE_STREAM_SLOTS];
+/* a frame: header (3), payload (DATA), CRC (2) - sent as is without LOG */
+static uint8_t st_buf[CREPE_FRAME_MAX + 4];
+#define ST (st_buf + 3)
+static uint8_t st_busy; /* a STREAM function that calls crepe_poll() */
+static uint8_t st_gen;  /* counts HELLOs and stop-alls (a start's first run
+                         * may call crepe_poll() and meet one) */
+
+static void st_clear(void)
+{
+    uint8_t i;
+    for (i = 0; i < CREPE_STREAM_SLOTS; i++)
+        st[i].on = 0;
+    st_gen++;
+}
+
+/* One run into st_buf: RPC_OK and the DATA payload length in *len. */
+static uint8_t st_run(struct st_slot *s, uint32_t now, crepe_len_t *len)
+{
+    rpc_args_t a;
+    rpc_ret_t r;
+    uint8_t rc;
+    rpc_fn_t fn = CREPE_ROM_PTR(rpc_fn_t, &RPC_TABLE[s->fid].fn);
+    rpc_sig_t stub = CREPE_ROM_PTR(rpc_sig_t, &RPC_SIGS[CREPE_ROM_U8(&RPC_TABLE[s->fid].sig)]);
+    memcpy(ST + 5, s->args, s->alen);
+    a.p = ST + 5;
+    a.n = s->alen;
+    a.bad = 0;
+    r.p = ST + 8;
+    r.end = ST + (CREPE_FRAME_MAX - 1);
+    r.bad = 0;
+    {   /* a buffer the function writes is parked at st_buf's end (L1) */
+        uint8_t *pe = rpc_park_end;
+        rpc_park_end = st_buf + sizeof st_buf;
+        st_busy = 1;
+        rc = (uint8_t)stub(fn, &a, &r);
+        st_busy = 0;
+        rpc_park_end = pe;
+    }
+    if (rc == RPC_OK && r.bad)
+        rc = CREPE_E_TOO_BIG;
+    ST[0] = (uint8_t)(s - st);
+    put16(ST + 1, s->sample);
+    put32(ST + 3, now);
+    ST[7] = s->dropped;
+    *len = (crepe_len_t)(r.p - ST);
+    return rc;
+}
+
+/* The DATA of a run; one the queue cannot take is counted in `dropped`. */
+static void st_send(struct st_slot *s, crepe_len_t len)
+{
+#if CREPE_TXQ
+    if (!crepe_txq_put(CREPE_T_DATA, ST, len)) {
+        if (s->dropped < 255)
+            s->dropped++;
+    } else {
+        s->dropped = 0;
+    }
+#else
+    crepe_frame_send(st_buf, len, 0, CREPE_T_DATA);
+    s->dropped = 0;
+#endif
+    s->sample++;
+    s->runs++;
+    if (s->count && s->runs >= s->count)
+        s->on = 0; /* the last DATA was the count'th: no word after it */
+}
+
+void crepe_stream_poll(void)
+{
+    uint8_t i;
+    if (st_busy)
+        return;
+    for (i = 0; i < CREPE_STREAM_SLOTS; i++) {
+        struct st_slot *s = &st[i];
+        uint32_t now;
+        crepe_len_t len;
+        if (!s->on)
+            continue;
+        now = crepe_micros();
+        if ((int32_t)(now - s->next) < 0)
+            continue;
+        s->next += s->period;
+        if ((int32_t)(now - s->next) >= 0)
+            s->next = now + s->period; /* the loop was late: on from now, no burst */
+        if (st_run(s, now, &len) != RPC_OK) {
+            s->on = 0; /* the same arguments worked at the start: an arena
+                        * object freed since, say - the stream ends */
+            continue;
+        }
+        st_send(s, len);
+    }
+}
+
+/* STREAM: op 1 = start (fid u16, period_us u32, count u16, the arguments as
+ * in a CALL): the function runs once now; RET: slot u8, period u32, then
+ * DATA sample 0.  op 0 = stop (slot u8, 0xFF all): RET. */
+static void do_stream(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    struct st_slot *s = 0;
+    uint8_t i, rc, gen;
+    uint16_t fid;
+    uint32_t period, now;
+    crepe_len_t len;
+
+    if (plen == 2 && p[0] == 0) {
+        if (p[1] != 0xFF && p[1] >= CREPE_STREAM_SLOTS) {
+            err(seq, CREPE_E_ARGS, 0, 0, 0);
+            return;
+        }
+        if (p[1] == 0xFF)
+            st_clear();
+        else
+            st[p[1]].on = 0;
+        p[0] = 0;
+        reply(1, seq, CREPE_T_RET, 0);
+        return;
+    }
+    if (plen < 9 || p[0] != 1) {
+        refuse(seq, CREPE_E_ARGS, 0, 0);
+        return;
+    }
+    if (resent(seq))
+        return;
+    if (st_busy) {
+        /* from a STREAM function's crepe_poll(): st_buf is in use */
+        refuse(seq, CREPE_E_NO_SLOT, 0, 0);
+        return;
+    }
+    fid = get16(p + 1);
+    period = get16(p + 3) | ((uint32_t)get16(p + 5) << 16);
+    if (fid >= CREPE_ROM_U16(&RPC_TABLE_LEN)) {
+        refuse(seq, CREPE_E_UNKNOWN_ID, 2, fid);
+        return;
+    }
+    if (CREPE_ROM_U8(&RPC_TABLE[fid].sig) >= CREPE_ROM_U8(&RPC_SIGS_LEN)) {
+        refuse(seq, CREPE_E_SIG, 1, CREPE_ROM_U8(&RPC_TABLE[fid].sig));
+        return;
+    }
+    /* the clock compares as int32: a longer period would read as passed */
+    if (period == 0 || period > 0x7FFFFFFFu) {
+        refuse(seq, CREPE_E_ARGS, 0, 0);
+        return;
+    }
+    if (plen - 9 > CREPE_STREAM_ARGS) {
+        refuse(seq, CREPE_E_TOO_BIG, 0, 0);
+        return;
+    }
+    for (i = 0; i < CREPE_STREAM_SLOTS && !s; i++)
+        if (!st[i].on)
+            s = &st[i];
+    if (!s) {
+        refuse(seq, CREPE_E_NO_SLOT, 0, 0);
+        return;
+    }
+    last_seq = seq;
+    {   /* BUSY as for a CALL: the first run is now */
+        uint8_t busy[5];
+        crepe_frame_send(busy, 0, seq, CREPE_T_BUSY);
+    }
+    s->fid = fid;
+    s->period = period;
+    s->count = get16(p + 7);
+    s->alen = (uint8_t)(plen - 9);
+    memcpy(s->args, p + 9, s->alen);
+    s->sample = 0;
+    s->runs = 0;
+    s->dropped = 0;
+    now = crepe_micros();
+    gen = st_gen;
+    s->on = 2; /* taken during the first run (no other start gets it) */
+    rc = st_run(s, now, &len);
+    if (s->on != 2 || gen != st_gen) {
+        /* a HELLO or a stop came while it ran: it does not start */
+        s->on = 0;
+        if (rc == RPC_OK)
+            rc = CREPE_E_RESULT_LOST;
+    }
+    if (rc != RPC_OK) {
+        s->on = 0;
+        err(seq, rc, 0, 0, 1);
+        return;
+    }
+    s->next = now + period;
+    s->on = 1;
+    p[0] = 0;
+    p[1] = (uint8_t)(s - st);
+    put32(p + 2, period);
+    reply(6, seq, CREPE_T_RET, 1);
+    st_send(s, len); /* sample 0, after the RET that names the slot */
+}
+#endif
 
 #if CREPE_MEM
 static uint32_t get32(const uint8_t *p) { return get16(p) | ((uint32_t)get16(p + 2) << 16); }
@@ -853,6 +1077,25 @@ static void do_sample_stop(uint8_t seq, crepe_len_t plen)
 }
 #endif
 
+#if CREPE_SIM
+/* SIM_SET (crepe-sim): kind u8 (0 digital, 1 analog), pin u8, value u16 */
+static void do_sim_set(uint8_t seq, crepe_len_t plen)
+{
+    uint8_t *p = crepe_buf + 3;
+    if (plen != 4 || p[0] > 1) {
+        err(seq, CREPE_E_ARGS, 0, 0, 0);
+        return;
+    }
+    if (p[1] >= (p[0] ? CREPE_SIM_ANALOG : CREPE_SIM_PINS)) {
+        err(seq, CREPE_E_RANGE, 0, 0, 0);
+        return;
+    }
+    crepe_sim_set(p[0], p[1], get16(p + 2));
+    p[0] = 0;
+    reply(1, seq, CREPE_T_RET, 0);
+}
+#endif
+
 #if CREPE_TRACE_ENABLED
 /* TRACE_CTL: on u8 (1: on, counts from 0; 0: off).  RET: taken u32, dropped
  * u32 since it was turned on */
@@ -897,6 +1140,12 @@ void crepe_dispatch(void)
 #if CREPE_ARENA_SIZE
         arena_clear(); /* the last session's objects */
 #endif
+#if CREPE_STREAM_SLOTS
+        st_clear();
+#endif
+#if CREPE_SIM
+        crepe_sim_set(0xFF, 0, 0); /* the inputs the last session set */
+#endif
         send_hello(seq);
         break;
     case CREPE_T_PING:
@@ -905,6 +1154,11 @@ void crepe_dispatch(void)
     case CREPE_T_CALL:
         do_call(seq, plen);
         break;
+#if CREPE_STREAM_SLOTS
+    case CREPE_T_STREAM:
+        do_stream(seq, plen);
+        break;
+#endif
 #if CREPE_ARENA_SIZE
     case CREPE_T_ALLOC:
         do_alloc(seq, plen);
@@ -941,6 +1195,11 @@ void crepe_dispatch(void)
         do_trace_ctl(seq, plen);
         break;
 #endif
+#if CREPE_SIM
+    case CREPE_T_SIM_SET:
+        do_sim_set(seq, plen);
+        break;
+#endif
     default:
         err(seq, CREPE_E_UNSUPPORTED, 1, type, 0);
         break;
@@ -948,6 +1207,30 @@ void crepe_dispatch(void)
 }
 
 #if CREPE_LOG
+#include <stdio.h>
+
+void crepe_vlogf(const char *fmt, va_list ap)
+{
+    char line[CREPE_LOG_LINE];
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    if (n < 0)
+        return;
+    if (n >= (int)sizeof line)
+        n = (int)sizeof line - 1;
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+        n--;
+    if (n > 0)
+        crepe_log(line, (uint16_t)n);
+}
+
+void crepe_logf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    crepe_vlogf(fmt, ap);
+    va_end(ap);
+}
+
 void crepe_log(const char *text, uint16_t len)
 {
     if (len > CREPE_FRAME_MAX - 1)

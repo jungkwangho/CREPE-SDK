@@ -198,5 +198,33 @@ void crepe_begin(uint32_t baud)
 }
 
 } /* extern "C" */
+
+#if CREPE_LOG
+/* CrepeLog (crepe.h): a line at a time into a LOG frame */
+CrepeLogClass CrepeLog;
+
+size_t CrepeLogClass::write(uint8_t c)
+{
+    if (c == '\r')
+        return 1;
+    uint16_t i = n_; /* read once: never past the buffer (review L9) */
+    if (c != '\n' && i < sizeof line_ - 1)
+        line_[i++] = (char)c;
+    n_ = i;
+    if (c == '\n' || n_ >= sizeof line_ - 1) {
+        if (n_)
+            crepe_log(line_, n_);
+        n_ = 0;
+    }
+    return 1;
+}
+
+size_t CrepeLogClass::write(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        write(p[i]);
+    return n;
+}
+#endif
 #endif
 #endif

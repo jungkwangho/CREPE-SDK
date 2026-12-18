@@ -108,9 +108,11 @@ def cmd_test():
         ("test_runtime_full", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST"]),
         ("test_runtime_avrlike", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
-         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0", "CREPE_ARENA_SIZE=0"]),
+         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0", "CREPE_ARENA_SIZE=0",
+          # the scheduler as an AVR build turns it on: one slot, 16 argument bytes
+          "CREPE_STREAM_SLOTS=1", "CREPE_STREAM_ARGS=16"]),
         ("test_runtime_noreg", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
-         ["CREPE_PORT_HOST", "CREPE_REG=0", "CREPE_MEM=0"]),
+         ["CREPE_PORT_HOST", "CREPE_REG=0", "CREPE_MEM=0", "CREPE_STREAM_SLOTS=0"]),
         # the send queue off (crepe_log as before), and a small one
         ("test_runtime_notxq", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_TXQ=0"]),
@@ -140,9 +142,11 @@ def cmd_sim(project, out):
     srcs = sorted(glob.glob(os.path.join(project, "src", "*.c")))
     if not any(s.endswith("rpc_table.c") for s in srcs):
         sys.exit("no src/rpc_table.c in %s (run `crepe bind` first)" % project)
-    srcs += RT_SRC + [os.path.join(RT, "ports", "host", "crepe_port_host.c")]
-    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST"],
-                      [os.path.join(RT, "ports", "host"), os.path.join(project, "src")], icon=True)
+    # the mock HAL (Arduino.h): a project's C files that call the Arduino API run too
+    srcs += RT_SRC + [os.path.join(RT, "ports", "host", f) for f in ("crepe_port_host.c", "crepe_mock_arduino.c")]
+    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST", "CREPE_SIM=1"],
+                      [os.path.join(RT, "ports", "host"), os.path.join(RT, "ports", "host", "mock"),
+                       os.path.join(project, "src")], icon=True)
     print(exe)
 
 

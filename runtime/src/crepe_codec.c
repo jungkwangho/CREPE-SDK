@@ -171,10 +171,18 @@ const char *rpc_get_pstr(rpc_args_t *a)
 /* The RET is built in crepe_buf where the arguments were: writing the
  * return value could overwrite the buffer.  Move it to the end of crepe_buf
  * first (never backwards: the buffer lies before that spot), then
- * rpc_set_raw moves it down into place. */
+ * rpc_set_raw moves it down into place.  A STREAM run builds its answer in
+ * the scheduler's buffer (same layout): its end then, not crepe_buf's,
+ * which may hold a frame being received. */
+#if CREPE_STREAM_SLOTS
+uint8_t *rpc_park_end = crepe_buf + sizeof crepe_buf;
+#define PARK_END rpc_park_end
+#else
+#define PARK_END (crepe_buf + sizeof crepe_buf)
+#endif
 uint8_t *rpc_buf_park(uint8_t *buf, uint8_t n)
 {
-    uint8_t *dst = crepe_buf + sizeof crepe_buf - n;
+    uint8_t *dst = PARK_END - n;
     memmove(dst, buf, n);
     return dst;
 }

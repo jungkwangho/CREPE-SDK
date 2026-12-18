@@ -16,6 +16,9 @@
  * crepe_log() (whole frames are sent under a mutex: CREPE_TX_LOCK).  Or
  * call crepe_begin(115200) and then crepe_poll() often from your own loop.
  *
+ * printk() (CONFIG_PRINTK=y) and printf() go to the shell as LOG frames, a
+ * line each (CREPE_LOG_REDIRECT; crepe_begin() installs the hooks).
+ *
  * Received bytes go from the UART interrupt into a ring buffer
  * (CONFIG_CREPE_RX_BUFFER_SIZE): none are lost while a called function runs.
  *
@@ -32,6 +35,13 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/sys/ring_buffer.h>
+#include <string.h>
+#if CREPE_LOG_REDIRECT
+#include <zephyr/sys/libc-hooks.h>
+#ifdef CONFIG_PRINTK
+#include <zephyr/sys/printk-hooks.h>
+#endif
+#endif
 #if CREPE_USB_RESET
 #include <zephyr/sys/reboot.h>
 #if defined(CONFIG_SOC_FAMILY_RPI_PICO)
@@ -537,6 +547,35 @@ uint32_t crepe_micros(void)
 #endif
 }
 
+#if CREPE_LOG_REDIRECT
+/* printk() and printf(): a character at a time, a LOG frame per line (or
+ * per CREPE_LOG_LINE - 1 bytes).  Shared by every thread: the line is taken
+ * under a spinlock and sent outside it. */
+static char out_line[CREPE_LOG_LINE];
+static uint16_t out_n;
+static struct k_spinlock out_lock;
+
+static int out_char(int c)
+{
+    char copy[CREPE_LOG_LINE];
+    uint16_t n = 0;
+    k_spinlock_key_t k = k_spin_lock(&out_lock);
+    if (c != '\r') {
+        if (c != '\n')
+            out_line[out_n++] = (char)c;
+        if (c == '\n' || out_n >= sizeof out_line - 1) {
+            n = out_n;
+            memcpy(copy, out_line, n);
+            out_n = 0;
+        }
+    }
+    k_spin_unlock(&out_lock, k);
+    if (n)
+        crepe_log(copy, n);
+    return c;
+}
+#endif
+
 void crepe_begin(uint32_t baud)
 {
     if (!device_is_ready(link))
@@ -560,6 +599,15 @@ void crepe_begin(uint32_t baud)
     uart_irq_rx_enable(link);
     usb_reset_start(); /* before the boot HELLO, which says so */
     crepe_init();
+#if CREPE_LOG_REDIRECT
+    /* last, and only on a link that is there: printk from an interrupt
+     * reaches crepe_log too, which queues it (CREPE_TXQ; the TX lock skips
+     * its mutex in an ISR) */
+#ifdef CONFIG_PRINTK
+    __printk_hook_install(out_char);
+#endif
+    __stdout_hook_install(out_char);
+#endif
 }
 
 static K_THREAD_STACK_DEFINE(crepe_stack, CONFIG_CREPE_THREAD_STACK_SIZE);

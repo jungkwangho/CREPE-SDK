@@ -170,20 +170,34 @@ void crepe_port_flush(void)
     txn = 0;
 }
 
-uint32_t crepe_micros(void)
+/* The simulator's one clock: µs since it started, as a board's since boot.
+ * crepe_micros() and the mock HAL's millis() / micros() all read it. */
+uint64_t crepe_host_micros64(void)
 {
+    static uint64_t base;
+    static int based;
+    uint64_t us;
 #ifdef _WIN32
     static LARGE_INTEGER f;
     LARGE_INTEGER c;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&c);
-    return (uint32_t)((c.QuadPart * 1000000) / f.QuadPart);
+    /* in two parts: count * 10^6 overflows after days of uptime */
+    us = (uint64_t)(c.QuadPart / f.QuadPart) * 1000000u +
+         (uint64_t)(c.QuadPart % f.QuadPart) * 1000000u / (uint64_t)f.QuadPart;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000000u + ts.tv_nsec / 1000);
+    us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 #endif
+    if (!based) {
+        base = us;
+        based = 1;
+    }
+    return us - base;
 }
+
+uint32_t crepe_micros(void) { return (uint32_t)crepe_host_micros64(); }
 
 /* Raw bytes on the same "wire", outside any frame: what Serial.print does on
  * a single-UART board.  The PC shows them as [log]. */
@@ -309,9 +323,14 @@ int main(int argc, char **argv)
         crepe_poll();
         if (rxi >= rxn) wait_io();
 #ifdef CREPE_SIM_COVERAGE
-        {
-            static unsigned ticks;
-            if (++ticks % 50 == 0) COV_DUMP();
+        {   /* once a second: a write stalls the loop, and timed tests
+             * (%repeat, sampling) read the gaps as a slow board */
+            static uint64_t last;
+            uint64_t now = crepe_host_micros64();
+            if (now - last >= 1000000u) {
+                last = now;
+                COV_DUMP();
+            }
         }
 #endif
     }

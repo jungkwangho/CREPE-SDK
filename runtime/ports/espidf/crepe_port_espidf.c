@@ -26,9 +26,11 @@
  * core's idle task, and the task watchdog then complains: wait with
  * vTaskDelay() in long loops.
  *
- * Keep other output off the link: crepe_begin() turns ESP-IDF's log output
- * (ESP_LOGx) off.  printf() and the console still write to it unless the
- * console is off or elsewhere: in sdkconfig.defaults
+ * Keep other output off the link: crepe_begin() sends ESP-IDF's log output
+ * (ESP_LOGx, from tasks; not the early/ISR logs) to the shell as LOG frames
+ * (CREPE_LOG_REDIRECT; with -DCREPE_LOG_REDIRECT=0 it turns them off, as
+ * they would break up frames).  printf() and the console still write to the
+ * link unless the console is off or elsewhere: in sdkconfig.defaults
  *     CONFIG_ESP_CONSOLE_NONE=y
  *     CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
  * (delete sdkconfig.<env> so the next build takes them).  crepe_log() sends
@@ -157,11 +159,23 @@ void crepe_port_putc(uint8_t b)
 
 uint32_t crepe_micros(void) { return (uint32_t)esp_timer_get_time(); }
 
+#if CREPE_LOG_REDIRECT
+/* ESP_LOGx output, a line per call: into a LOG frame (crepe_vlogf drops the
+ * newline).  The colour codes of CONFIG_LOG_COLORS the shell shows as dots. */
+static int log_vprintf(const char *fmt, va_list ap)
+{
+    crepe_vlogf(fmt, ap);
+    return 0;
+}
+#endif
+
 void crepe_begin(uint32_t baud)
 {
     if (!tx_mutex)
         tx_mutex = xSemaphoreCreateMutexStatic(&tx_mutex_mem);
+#if !CREPE_LOG_REDIRECT
     esp_log_level_set("*", ESP_LOG_NONE); /* ESP_LOGx would break up frames */
+#endif
 #if CREPE_IDF_UART < 0
     (void)baud; /* USB: no line speed */
     usb_serial_jtag_driver_config_t c = {
@@ -196,6 +210,11 @@ void crepe_begin(uint32_t baud)
     uart_set_pin(CREPE_IDF_UART, CREPE_IDF_UART_TX, CREPE_IDF_UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
 #endif
     crepe_init();
+#if CREPE_LOG_REDIRECT
+    /* last: the driver is in place and the boot HELLO went first (the
+     * driver's own install log lines went to the console, which is off) */
+    esp_log_set_vprintf(log_vprintf);
+#endif
 }
 
 static void crepe_task(void *arg)

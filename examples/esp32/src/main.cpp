@@ -14,6 +14,14 @@ void blink(uint8_t times)
     }
 }
 
+/* Text for the shell: CrepeLog is a Print whose lines are LOG frames
+ * (Serial is the link CREPE talks on). */
+void report(uint8_t n)
+{
+    for (uint8_t i = 0; i < n; i++)
+        CrepeLog.printf("report %u: %lu ms since boot\n", i, (unsigned long)millis());
+}
+
 void setup()
 {
     pinMode(BOARD_LED_PIN, OUTPUT);

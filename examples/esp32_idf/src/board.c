@@ -2,11 +2,13 @@
  * plain C on ESP-IDF's own drivers.  The LED pin comes from platformio.ini. */
 #include <stdint.h>
 #include "driver/gpio.h"
+#include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "board.h"
+#include <crepe.h>
 
 /* %poke example: find the address with
  *   <toolchain>-nm -S .pio/build/<env>/firmware.elf | grep " counter$"
@@ -40,6 +42,16 @@ uint32_t uptime_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 void delay_ms(uint16_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
 int32_t add(int32_t a, int32_t b) { return a + b; }
+
+/* Text for the shell: an ESP_LOGI line (CREPE_LOG_REDIRECT) and a crepe_logf
+ * one, n times each. */
+void say(uint8_t n)
+{
+    for (uint8_t i = 0; i < n; i++) {
+        ESP_LOGI("board", "say %u (ESP_LOGI)", i);
+        crepe_logf("say %u (crepe_logf), heap %lu", i, (unsigned long)esp_get_free_heap_size());
+    }
+}
 
 /* Restart the chip from the firmware (the shell reconnects). */
 void restart(void) { esp_restart(); }

@@ -94,6 +94,37 @@ typedef uint16_t crepe_len_t;
 #endif
 #endif
 
+/* LOG redirect (design doc 5): the platform's own text output goes into LOG
+ * frames the shell shows, instead of onto the link as loose bytes or nowhere:
+ *   - ESP-IDF: ESP_LOGx (esp_log_set_vprintf); without it the port turns
+ *     ESP_LOGx off, as it would break up frames.
+ *   - Zephyr: printk() and printf() (their character hooks), line by line.
+ * crepe_logf() (printf into a LOG frame) and, on Arduino, the CrepeLog
+ * stream (CrepeLog.println(x)) are there whenever LOG is.  CREPE_LOG_LINE:
+ * the longest line, formatted on the caller's stack (cut there). */
+#ifndef CREPE_LOG_REDIRECT
+#define CREPE_LOG_REDIRECT CREPE_LOG
+#endif
+#if CREPE_LOG_REDIRECT && !CREPE_LOG
+#error "CREPE_LOG_REDIRECT needs CREPE_LOG"
+#endif
+/* crepe-sim's mock HAL (ports/host/mock/Arduino.h): SIM_SET sets its inputs.
+ * tools/build_host.py builds the simulator with it; never on a board. */
+#ifndef CREPE_SIM
+#define CREPE_SIM 0
+#endif
+#if CREPE_SIM && !defined(CREPE_PORT_HOST)
+#error "CREPE_SIM is the simulator's (CREPE_PORT_HOST)"
+#endif
+#define CREPE_SIM_PINS 64
+#define CREPE_SIM_ANALOG 16
+#ifndef CREPE_LOG_LINE
+#define CREPE_LOG_LINE 128
+#endif
+#if CREPE_LOG_LINE < 8 || CREPE_LOG_LINE > 255
+#error "CREPE_LOG_LINE: 8..255"
+#endif
+
 #ifndef CREPE_MEM
 #if defined(CREPE_PORT_GENERIC) && !defined(CREPE_RAM_END)
 #define CREPE_MEM 0 /* the RAM of an unknown chip is not known */
@@ -129,8 +160,30 @@ typedef uint16_t crepe_len_t;
 #if CREPE_ARENA_SIZE > 65535 || CREPE_HANDLES > 255 || (CREPE_ARENA_SIZE && !CREPE_HANDLES)
 #error "CREPE_ARENA_SIZE is at most 65535 and needs 1..255 CREPE_HANDLES"
 #endif
-/* Not implemented yet - must stay 0 (docs/protocol.md 5.8-5.9). */
+/* The scheduler (docs/protocol.md 5.8-5.9, `%repeat`): STREAM slots, each a
+ * function crepe_poll() calls at a period, its result sent in a DATA frame.
+ * Four slots on 32-bit boards; 0 leaves it out.  AVR: off - it takes about
+ * 1.1 KB of flash and 100 B of RAM (Uno), past the 3.5 KB the runtime is
+ * meant to stay under, and the design drops it first there; a build turns
+ * it on with -DCREPE_STREAM_SLOTS=1.  CREPE_STREAM_ARGS: the argument bytes
+ * a slot keeps (16 on AVR, 32 elsewhere). */
+#ifndef CREPE_STREAM_SLOTS
+#if defined(CREPE_PORT_AVR)
 #define CREPE_STREAM_SLOTS 0
+#else
+#define CREPE_STREAM_SLOTS 4
+#endif
+#endif
+#ifndef CREPE_STREAM_ARGS
+#if defined(CREPE_PORT_AVR)
+#define CREPE_STREAM_ARGS 16
+#else
+#define CREPE_STREAM_ARGS 32
+#endif
+#endif
+#if CREPE_STREAM_SLOTS > 32 || (CREPE_STREAM_SLOTS && (CREPE_STREAM_ARGS < 1 || CREPE_STREAM_ARGS + 9 > CREPE_FRAME_MAX - 1))
+#error "CREPE_STREAM_SLOTS: 0..32; CREPE_STREAM_ARGS: 1..CREPE_FRAME_MAX-10"
+#endif
 #define CREPE_WDT 0
 
 /* PC-driven reset over native USB (docs/protocol.md 6, USB_RESET): the PC
