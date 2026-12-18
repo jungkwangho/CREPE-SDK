@@ -53,6 +53,27 @@ void say(uint8_t n)
     }
 }
 
+/* Counts `counter` up `times` times, `ms` apart: a long call whose progress
+ * %watch counter and the graph show while it runs (calls run on a task of
+ * their own here, docs/protocol.md 5.20). */
+void count_up(uint8_t times, uint16_t ms)
+{
+    for (uint8_t i = 0; i < times; i++) {
+        vTaskDelay(pdMS_TO_TICKS(ms));
+        counter++;
+    }
+}
+
+/* Keeps the CPU busy for `ms` without ever waiting: the shell still
+ * answers (the crepe task has the higher priority).  Over about 5 s the
+ * task watchdog complains on the console; keep it short. */
+void spin_ms(uint16_t ms)
+{
+    int64_t end = esp_timer_get_time() + (int64_t)ms * 1000;
+    while (esp_timer_get_time() < end) {
+    }
+}
+
 /* Restart the chip from the firmware (the shell reconnects). */
 void restart(void) { esp_restart(); }
 

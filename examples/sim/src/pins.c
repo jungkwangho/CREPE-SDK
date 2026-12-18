@@ -28,3 +28,14 @@ uint8_t knob_percent(void) { return (uint8_t)map(analogRead(A0), 0, 1023, 0, 100
 
 /* PWM on pin 9, 0..255. */
 void dim(uint8_t level) { analogWrite(9, level); }
+
+/* Counts *n up `times` times, `ms` apart: a long call whose progress the
+ * shell's %watch sees while it runs (the simulator runs calls on a thread
+ * of its own, as ESP-IDF and Zephyr boards do). */
+void count_slowly(int32_t *n, uint8_t times, uint16_t ms)
+{
+    for (uint8_t i = 0; i < times; i++) {
+        delay(ms);
+        (*n)++;
+    }
+}

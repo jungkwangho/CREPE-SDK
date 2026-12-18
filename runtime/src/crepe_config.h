@@ -242,6 +242,28 @@ typedef uint16_t crepe_len_t;
 #define CREPE_BUILD_ID 0u
 #endif
 
+/* ---- calls on a task of their own (docs/protocol.md 5.20) ---------------
+ * A port with tasks runs a CALL on a worker task while crepe_poll() goes on
+ * answering: memory and register reads and writes, PING, samples, %repeat
+ * runs and traces keep going during a long call.  A second CALL, ALLOC and
+ * FREE are refused with E_BUSY until it ends.  Compiled in on ESP-IDF and
+ * Zephyr; on only after crepe_start() (its worker sets crepe_call_async):
+ * crepe_begin() with the program's own crepe_poll() calls stays as it was.
+ * It costs a second frame buffer (CREPE_FRAME_MAX + 4 bytes) and the
+ * worker's stack (ESP-IDF: CREPE_CALL_STACK; Zephyr:
+ * CONFIG_CREPE_CALL_THREAD_STACK_SIZE).  ESP-IDF: -DCREPE_CALL_TASK=0 leaves
+ * it out; Zephyr: CONFIG_CREPE_CALL_THREAD=n.  The host simulator turns it
+ * on (-DCREPE_CALL_TASK=1). */
+#ifndef CREPE_CALL_TASK
+#if defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_CREPE_CALL_THREAD)
+#define CREPE_CALL_TASK 1
+#elif defined(ESP_PLATFORM) && !defined(ARDUINO) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST)
+#define CREPE_CALL_TASK 1
+#else
+#define CREPE_CALL_TASK 0
+#endif
+#endif
+
 /* ---- whole frames out ----------------------------------------------------
  * crepe_log() from another task than the one running crepe_poll() would mix
  * its bytes into a frame being sent (review #6 H1).  A port with tasks
@@ -250,6 +272,11 @@ typedef uint16_t crepe_len_t;
  * may define them too (-D CREPE_TX_LOCK=my_lock -D CREPE_TX_UNLOCK=my_unlock:
  * functions taking no arguments).  Never from an interrupt. */
 #if !defined(CREPE_TX_LOCK) && (defined(CREPE_PORT_ZEPHYR) || (defined(ESP_PLATFORM) && !defined(ARDUINO) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST)))
+#define CREPE_TX_LOCK crepe_tx_lock
+#define CREPE_TX_UNLOCK crepe_tx_unlock
+#endif
+/* the simulator's call worker is a thread of its own */
+#if !defined(CREPE_TX_LOCK) && defined(CREPE_PORT_HOST) && CREPE_CALL_TASK
 #define CREPE_TX_LOCK crepe_tx_lock
 #define CREPE_TX_UNLOCK crepe_tx_unlock
 #endif
@@ -445,8 +472,16 @@ extern uint8_t crepe_host_ram[];
 /* the arena is the top of the virtual RAM, so MEM_READ reaches it */
 #define CREPE_ARENA_MEM (crepe_host_ram + CREPE_HOST_RAM_SIZE - CREPE_ARENA_SIZE)
 #define CREPE_PTR_TO_ADDR(p) (CREPE_RAM_START + (uint32_t)((const uint8_t *)(p) - crepe_host_ram))
+#if CREPE_CALL_TASK
+/* the call worker's thread traces and logs too: a lock (recursive) */
+void crepe_host_lock(void);
+void crepe_host_unlock(void);
+#define CREPE_IRQ_SAVE(s) do { (s) = 0; crepe_host_lock(); } while (0)
+#define CREPE_IRQ_RESTORE(s) do { (void)(s); crepe_host_unlock(); } while (0)
+#else
 #define CREPE_IRQ_SAVE(s) ((s) = 0)
 #define CREPE_IRQ_RESTORE(s) ((void)(s))
+#endif
 typedef uint8_t crepe_irq_t;
 #endif
 

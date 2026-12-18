@@ -32,6 +32,11 @@ static uint8_t is_dedup_type(uint8_t type)
            type == CREPE_T_FREE || type == CREPE_T_STREAM;
 }
 
+#if CREPE_CALL_TASK
+static uint8_t call_running(void); /* a CALL on the worker task, not answered yet */
+static uint8_t call_gen;           /* HELLOs: the answer of a call from before is dropped */
+#endif
+
 #if CREPE_RETAIN
 static uint8_t retain_buf[CREPE_FRAME_MAX + 4];
 static crepe_len_t retain_len;
@@ -46,27 +51,41 @@ static crepe_len_t retain_len;
 
 #if CREPE_USB_RESET
 uint8_t crepe_usb_reset_on;
-#define FEATURES_NOW ((uint16_t)(FEATURES | (crepe_usb_reset_on ? CREPE_F_USB_RESET : 0)))
+#define FEATURES_USB ((uint16_t)(crepe_usb_reset_on ? CREPE_F_USB_RESET : 0))
 #else
-#define FEATURES_NOW FEATURES
+#define FEATURES_USB 0
 #endif
+#if CREPE_CALL_TASK
+extern uint8_t crepe_call_async;
+/* calls on the worker: requests are answered during a call */
+#define FEATURES_CALL ((uint16_t)(crepe_call_async ? CREPE_F_CALL_TASK : 0))
+#else
+#define FEATURES_CALL 0
+#endif
+#define FEATURES_NOW ((uint16_t)(FEATURES | FEATURES_USB | FEATURES_CALL))
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)v); put16(p + 2, (uint16_t)(v >> 16)); }
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
 
-/* send a response built in crepe_buf; remember it when it ends a CALL */
-static void reply(crepe_len_t plen, uint8_t seq, uint8_t type, uint8_t final_call)
+/* send a response built in `buf` (a frame buffer); remember it when it ends
+ * a CALL */
+static void reply_from(uint8_t *buf, crepe_len_t plen, uint8_t seq, uint8_t type, uint8_t final_call)
 {
-    crepe_frame_send(crepe_buf, plen, seq, type);
+    crepe_frame_send(buf, plen, seq, type);
 #if CREPE_RETAIN
     if (final_call) {
         retain_len = (crepe_len_t)(plen + 5);
-        memcpy(retain_buf, crepe_buf, retain_len);
+        memcpy(retain_buf, buf, retain_len);
     }
 #else
     (void)final_call;
 #endif
+}
+
+static void reply(crepe_len_t plen, uint8_t seq, uint8_t type, uint8_t final_call)
+{
+    reply_from(crepe_buf, plen, seq, type, final_call);
 }
 
 static void err(uint8_t seq, uint8_t code, uint8_t ndetail, uint16_t detail, uint8_t final_call)
@@ -110,6 +129,9 @@ static void arena_clear(void);
 void crepe_init(void)
 {
     last_seq = 0;
+#if CREPE_CALL_TASK
+    call_gen++;
+#endif
 #if CREPE_ARENA_SIZE
     arena_clear(); /* the shell drops its board variables at this HELLO (review #49 L1) */
 #endif
@@ -221,6 +243,12 @@ static void do_alloc(uint8_t seq, crepe_len_t plen)
     int32_t at;
     if (resent(seq))
         return;
+#if CREPE_CALL_TASK
+    if (call_running()) { /* the call may use the arena */
+        refuse(seq, CREPE_E_BUSY, 0, 0);
+        return;
+    }
+#endif
     if (plen != 3) {
         refuse(seq, CREPE_E_ARGS, 0, 0);
         return;
@@ -261,6 +289,12 @@ static void do_free(uint8_t seq, crepe_len_t plen)
     uint16_t h;
     if (resent(seq))
         return;
+#if CREPE_CALL_TASK
+    if (call_running()) { /* the call may use what it frees */
+        refuse(seq, CREPE_E_BUSY, 0, 0);
+        return;
+    }
+#endif
     if (plen != 2) {
         refuse(seq, CREPE_E_ARGS, 0, 0);
         return;
@@ -287,17 +321,120 @@ uint8_t *crepe_arena_ptr(uint16_t handle, uint16_t *size)
 }
 #endif
 
+/* Run a CALL laid out in a frame buffer (`p`: its payload, fid then the
+ * arguments) and build its answer there: status, exec_us, the results.
+ * The payload length of the answer; *type RET or ERR. */
+static crepe_len_t run_call(uint8_t *p, crepe_len_t plen, rpc_fn_t fn, rpc_sig_t stub, uint8_t *type)
+{
+    rpc_args_t a;
+    rpc_ret_t r;
+    uint8_t rc;
+    uint32_t t0;
+    a.p = p + 2;
+    a.n = (uint8_t)(plen - 2);
+    a.bad = 0;
+    r.p = p + 5;                     /* status(1) + exec_us(4) precede the value */
+    r.end = p + (CREPE_FRAME_MAX - 1);
+    r.bad = 0;
+    t0 = crepe_micros();
+    rc = (uint8_t)stub(fn, &a, &r);
+    t0 = crepe_micros() - t0;
+    if (rc == RPC_OK && r.bad)
+        rc = CREPE_E_TOO_BIG;
+    if (rc != RPC_OK) {
+        p[0] = rc;
+        *type = CREPE_T_ERR;
+        return 1;
+    }
+    p[0] = 0;
+    put32(p + 1, t0);
+    *type = CREPE_T_RET;
+    return (crepe_len_t)(r.p - p);
+}
+
+#if CREPE_CALL_TASK
+/* ---- calls on a task of their own (docs/protocol.md 5.20) ----------------
+ * crepe_poll()'s task checks a CALL, copies it to call_buf, sends BUSY and
+ * wakes the port's worker, which runs it there (crepe_call_work).  The
+ * answer goes out from crepe_poll()'s task again (crepe_call_poll): every
+ * frame and all the protocol's state (SEQ, the kept answer) stay on one
+ * task; the worker only runs the function.  call_state hands call_buf
+ * from one task to the other. */
+uint8_t crepe_call_async;
+static uint8_t call_buf[CREPE_FRAME_MAX + 4];
+static uint8_t call_state; /* CALL_IDLE, CALL_QUEUED (the worker's), CALL_DONE */
+#define CALL_IDLE 0
+#define CALL_QUEUED 1
+#define CALL_DONE 2
+static uint8_t call_seq, call_type;
+static uint8_t call_gen_at;           /* call_gen when it started */
+static crepe_len_t call_plen;         /* the request's payload, then the answer's */
+static rpc_fn_t call_fn;
+static rpc_sig_t call_stub;
+#if defined(_MSC_VER) && !defined(__clang__)
+#if !defined(_M_IX86) && !defined(_M_X64)
+#error "CREPE_CALL_TASK with MSVC: x86/x64 only (volatile is acquire/release there, /volatile:ms)"
+#endif
+/* MSVC on x86/x64: volatile accesses are acquire / release (/volatile:ms) */
+#define CALL_LOAD() (*(volatile uint8_t *)&call_state)
+#define CALL_STORE(v) (*(volatile uint8_t *)&call_state = (uint8_t)(v))
+#else
+#define CALL_LOAD() __atomic_load_n(&call_state, __ATOMIC_ACQUIRE)
+#define CALL_STORE(v) __atomic_store_n(&call_state, (uint8_t)(v), __ATOMIC_RELEASE)
+#endif
+
+static uint8_t call_running(void) { return crepe_call_async && CALL_LOAD() != CALL_IDLE; }
+
+void crepe_call_work(void)
+{
+    uint8_t type;
+    if (CALL_LOAD() != CALL_QUEUED)
+        return;
+    call_plen = run_call(call_buf + 3, call_plen, call_fn, call_stub, &type);
+    call_type = type;
+    CALL_STORE(CALL_DONE);
+    crepe_port_call_done();
+}
+
+void crepe_call_poll(void)
+{
+    if (CALL_LOAD() != CALL_DONE)
+        return;
+    if (call_gen_at == call_gen) {
+        /* kept for a resend of this CALL only while its SEQ is still the
+         * last (stop and wait: the PC resends one only when no BUSY came,
+         * and then it has sent nothing else).  Any request since means the
+         * PC saw BUSY and never resends the CALL - and a REG write or read
+         * among them keeps its own answer for its own resend (review A-L1). */
+        reply_from(call_buf, call_plen, call_seq, call_type, last_seq == call_seq);
+    }
+    CALL_STORE(CALL_IDLE);
+}
+#endif
+
 static void do_call(uint8_t seq, crepe_len_t plen)
 {
     uint8_t *p = crepe_buf + 3;
     uint16_t fid;
-    uint8_t sig, rc;
+    uint8_t sig, type;
     rpc_fn_t fn;
     rpc_sig_t stub;
-    rpc_args_t a;
-    rpc_ret_t r;
-    uint32_t t0;
 
+#if CREPE_CALL_TASK
+    if (crepe_call_async) {
+        crepe_call_poll(); /* an answer ready goes first: this may resend its CALL */
+        if (CALL_LOAD() != CALL_IDLE) {
+            if (seq == call_seq && call_gen_at == call_gen) {
+                /* the running CALL again (its BUSY was lost): BUSY again */
+                uint8_t busy[5];
+                crepe_frame_send(busy, 0, seq, CREPE_T_BUSY);
+                return;
+            }
+            refuse(seq, CREPE_E_BUSY, 0, 0);
+            return;
+        }
+    }
+#endif
     if (plen < 2) {
         refuse(seq, CREPE_E_ARGS, 0, 0);
         return;
@@ -322,34 +459,25 @@ static void do_call(uint8_t seq, crepe_len_t plen)
         uint8_t busy[5];
         crepe_frame_send(busy, 0, seq, CREPE_T_BUSY);
     }
-
-    a.p = p + 2;
-    a.n = (uint8_t)(plen - 2);
-    a.bad = 0;
-    r.p = p + 5;                     /* status(1) + exec_us(4) precede the value */
-    r.end = p + (CREPE_FRAME_MAX - 1);
-    r.bad = 0;
-    t0 = crepe_micros();
-#if CREPE_STREAM_SLOTS
-    {   /* a CALL from a STREAM function's crepe_poll() parks in crepe_buf */
-        uint8_t *pe = rpc_park_end;
-        rpc_park_end = crepe_buf + sizeof crepe_buf;
-        rc = (uint8_t)stub(fn, &a, &r);
-        rpc_park_end = pe;
-    }
-#else
-    rc = (uint8_t)stub(fn, &a, &r);
-#endif
-    t0 = crepe_micros() - t0;
-    if (rc == RPC_OK && r.bad)
-        rc = CREPE_E_TOO_BIG;
-    if (rc != RPC_OK) {
-        err(seq, rc, 0, 0, 1);
+#if CREPE_CALL_TASK
+    if (crepe_call_async) {
+        memcpy(call_buf, crepe_buf, (size_t)plen + 3);
+        call_plen = plen;
+        call_seq = seq;
+        call_gen_at = call_gen;
+        call_fn = fn;
+        call_stub = stub;
+        CALL_STORE(CALL_QUEUED);
+        crepe_port_call_kick();
         return;
     }
-    p[0] = 0;
-    put32(p + 1, t0);
-    reply((crepe_len_t)(r.p - p), seq, CREPE_T_RET, 1);
+#endif
+    plen = run_call(p, plen, fn, stub, &type);
+    if (type == CREPE_T_ERR) {
+        err(seq, p[0], 0, 0, 1);
+        return;
+    }
+    reply(plen, seq, CREPE_T_RET, 1);
 }
 
 #if CREPE_STREAM_SLOTS
@@ -396,14 +524,11 @@ static uint8_t st_run(struct st_slot *s, uint32_t now, crepe_len_t *len)
     r.p = ST + 8;
     r.end = ST + (CREPE_FRAME_MAX - 1);
     r.bad = 0;
-    {   /* a buffer the function writes is parked at st_buf's end (L1) */
-        uint8_t *pe = rpc_park_end;
-        rpc_park_end = st_buf + sizeof st_buf;
-        st_busy = 1;
-        rc = (uint8_t)stub(fn, &a, &r);
-        st_busy = 0;
-        rpc_park_end = pe;
-    }
+    /* a buffer the function writes is parked at st_buf's end (L1:
+     * rpc_park_end) */
+    st_busy = 1;
+    rc = (uint8_t)stub(fn, &a, &r);
+    st_busy = 0;
     if (rc == RPC_OK && r.bad)
         rc = CREPE_E_TOO_BIG;
     ST[0] = (uint8_t)(s - st);
@@ -491,6 +616,12 @@ static void do_stream(uint8_t seq, crepe_len_t plen)
     }
     if (resent(seq))
         return;
+#if CREPE_CALL_TASK
+    if (call_running()) { /* its first run would hold every answer up */
+        refuse(seq, CREPE_E_BUSY, 0, 0);
+        return;
+    }
+#endif
     if (st_busy) {
         /* from a STREAM function's crepe_poll(): st_buf is in use */
         refuse(seq, CREPE_E_NO_SLOT, 0, 0);
@@ -1115,6 +1246,26 @@ static void do_trace_ctl(uint8_t seq, crepe_len_t plen)
 }
 #endif
 
+#if CREPE_STREAM_SLOTS || CREPE_CALL_TASK
+/* The end of the frame buffer `p` lies in (crepe_codec.c rpc_buf_park):
+ * worked out from the pointer, as a STREAM run and a CALL on the worker
+ * may build their answers at the same time */
+uint8_t *rpc_park_end(const uint8_t *p)
+{
+    uintptr_t a = (uintptr_t)p;
+#if CREPE_STREAM_SLOTS
+    if (a >= (uintptr_t)st_buf && a < (uintptr_t)(st_buf + sizeof st_buf))
+        return st_buf + sizeof st_buf;
+#endif
+#if CREPE_CALL_TASK
+    if (a >= (uintptr_t)call_buf && a < (uintptr_t)(call_buf + sizeof call_buf))
+        return call_buf + sizeof call_buf;
+#endif
+    (void)a;
+    return crepe_buf + sizeof crepe_buf;
+}
+#endif
+
 void crepe_dispatch(void)
 {
     uint8_t seq = crepe_buf[1];
@@ -1145,6 +1296,9 @@ void crepe_dispatch(void)
 #endif
 #if CREPE_SIM
         crepe_sim_set(0xFF, 0, 0); /* the inputs the last session set */
+#endif
+#if CREPE_CALL_TASK
+        call_gen++; /* a call still running answers no one: dropped */
 #endif
         send_hello(seq);
         break;

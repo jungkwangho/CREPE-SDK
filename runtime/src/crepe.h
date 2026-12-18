@@ -37,14 +37,15 @@ enum {
     CREPE_E_UNKNOWN_ID = 0x04, CREPE_E_ARGS = 0x05, CREPE_E_RESULT_LOST = 0x06,
     CREPE_E_RANGE = 0x07, CREPE_E_ARENA_FULL = 0x08, CREPE_E_BAD_HANDLE = 0x09,
     CREPE_E_NO_SLOT = 0x0A, CREPE_E_SIG = 0x0B, CREPE_E_TOO_BIG = 0x0C,
-    CREPE_E_BUS = 0x0D
+    CREPE_E_BUS = 0x0D, CREPE_E_BUSY = 0x0E
 };
 
 enum {
     CREPE_F_ARENA = 1u << 0, CREPE_F_STREAM = 1u << 1, CREPE_F_LOG = 1u << 2,
     CREPE_F_RETAIN = 1u << 3, CREPE_F_MEM = 1u << 4, CREPE_F_I64 = 1u << 5,
     CREPE_F_WDT = 1u << 6, CREPE_F_USB_RESET = 1u << 7, CREPE_F_REG = 1u << 8,
-    CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10, CREPE_F_SIM = 1u << 11
+    CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10, CREPE_F_SIM = 1u << 11,
+    CREPE_F_CALL_TASK = 1u << 12
 };
 
 #if CREPE_ENABLED
@@ -105,6 +106,18 @@ void crepe_start(uint32_t baud);
 void crepe_begin(uint32_t baud);
 void crepe_start(uint32_t baud);
 #endif
+#if CREPE_CALL_TASK
+/* Calls on a task of their own (crepe_config.h, docs/protocol.md 5.20).
+ * The port's crepe_start() makes a worker that runs crepe_call_work() each
+ * time crepe_port_call_kick() wakes it, then sets crepe_call_async. */
+extern uint8_t crepe_call_async;
+void crepe_call_work(void);           /* the worker: run the CALL waiting */
+void crepe_call_poll(void);           /* crepe_poll(): send its answer once ready */
+void crepe_port_call_kick(void);      /* wake the worker: a CALL waits */
+void crepe_port_call_done(void);      /* wake crepe_poll()'s task: an answer waits */
+uint8_t crepe_port_in_call_task(void); /* 1 on the worker */
+#endif
+
 /* Runtime-owned main() ports (STM32Cube): optional user hooks. */
 void user_setup(void);
 void user_loop(void);

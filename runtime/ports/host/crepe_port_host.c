@@ -15,6 +15,10 @@
  * POSIX builds link with -pthread (the --parent watcher is a thread; glibc
  * before 2.34 needs it): tools/build_host.py adds it, a build of your own
  * must too.
+ *
+ * With CREPE_CALL_TASK (the simulator build) a CALL runs on a thread of its
+ * own, as on ESP-IDF and Zephyr boards (docs/protocol.md 5.20): watches
+ * and %repeat go on during a long call.
  */
 #if defined(CREPE_PORT_HOST) && !defined(CREPE_HOST_NO_MAIN)
 
@@ -64,6 +68,142 @@ uint8_t crepe_host_ram[CREPE_HOST_RAM_SIZE];
 uint32_t crepe_host_regs[CREPE_HOST_REG_SIZE / 4];
 uint8_t crepe_host_reg_bus_error;
 uint8_t crepe_host_in_isr; /* tests: crepe_log() as from an interrupt (crepe_txq.c) */
+#endif
+
+#if CREPE_CALL_TASK
+/* ---- calls on a thread of their own ------------------------------------
+ * Two locks, both recursive: whole frames out (crepe_frame.c TX_LOCK; a
+ * failed send drops the client inside it) and the IRQ_SAVE stand-in
+ * (traces and the send queue from both threads). */
+#ifdef _WIN32
+static CRITICAL_SECTION tx_cs, irq_cs;
+static HANDLE call_ev, done_ev;
+static DWORD call_tid;
+void crepe_tx_lock(void) { EnterCriticalSection(&tx_cs); }
+void crepe_tx_unlock(void) { LeaveCriticalSection(&tx_cs); }
+void crepe_host_lock(void) { EnterCriticalSection(&irq_cs); }
+void crepe_host_unlock(void) { LeaveCriticalSection(&irq_cs); }
+static int call_kicked;
+void crepe_port_call_kick(void)
+{
+    ResetEvent(done_ev); /* a stale "done" from a long call */
+    call_kicked = 1;
+    SetEvent(call_ev);
+}
+void crepe_port_call_done(void) { SetEvent(done_ev); }
+/* after crepe_poll(): a short call's answer at once (review A-M1) */
+static void call_wait_short(void)
+{
+    if (call_kicked) {
+        call_kicked = 0;
+        if (WaitForSingleObject(done_ev, 5) == WAIT_OBJECT_0)
+            crepe_poll();
+    }
+}
+uint8_t crepe_port_in_call_task(void) { return GetCurrentThreadId() == call_tid; }
+static DWORD WINAPI call_main(LPVOID arg)
+{
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(call_ev, INFINITE);
+        crepe_call_work();
+    }
+}
+static void call_start(void)
+{
+    InitializeCriticalSection(&tx_cs);
+    InitializeCriticalSection(&irq_cs);
+    call_ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+    done_ev = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (!call_ev || !done_ev)
+        return; /* calls run on the main thread, as without it (re-check L2) */
+    {
+        HANDLE t = CreateThread(NULL, 0, call_main, NULL, 0, &call_tid);
+        if (!t)
+            return;
+        CloseHandle(t);
+    }
+    crepe_call_async = 1;
+}
+#else
+static pthread_mutex_t tx_mx, irq_mx, call_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t call_cv = PTHREAD_COND_INITIALIZER, done_cv = PTHREAD_COND_INITIALIZER;
+static int call_kicked, call_finished, poll_kicked;
+static pthread_t call_th;
+void crepe_tx_lock(void) { pthread_mutex_lock(&tx_mx); }
+void crepe_tx_unlock(void) { pthread_mutex_unlock(&tx_mx); }
+void crepe_host_lock(void) { pthread_mutex_lock(&irq_mx); }
+void crepe_host_unlock(void) { pthread_mutex_unlock(&irq_mx); }
+void crepe_port_call_kick(void)
+{
+    pthread_mutex_lock(&call_mx);
+    call_kicked = 1;
+    call_finished = 0;
+    poll_kicked = 1;
+    pthread_cond_signal(&call_cv);
+    pthread_mutex_unlock(&call_mx);
+}
+void crepe_port_call_done(void)
+{
+    pthread_mutex_lock(&call_mx);
+    call_finished = 1;
+    pthread_cond_signal(&done_cv);
+    pthread_mutex_unlock(&call_mx);
+}
+/* after crepe_poll(): a short call's answer at once (review A-M1) */
+static void call_wait_short(void)
+{
+    struct timespec t;
+    int done;
+    if (!poll_kicked)
+        return;
+    poll_kicked = 0;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += 5000000L;
+    if (t.tv_nsec >= 1000000000L) {
+        t.tv_sec++;
+        t.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&call_mx);
+    while (!call_finished && pthread_cond_timedwait(&done_cv, &call_mx, &t) == 0) {
+    }
+    done = call_finished;
+    pthread_mutex_unlock(&call_mx);
+    if (done)
+        crepe_poll();
+}
+uint8_t crepe_port_in_call_task(void) { return pthread_equal(pthread_self(), call_th) != 0; }
+static void *call_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&call_mx);
+        while (!call_kicked)
+            pthread_cond_wait(&call_cv, &call_mx);
+        call_kicked = 0;
+        pthread_mutex_unlock(&call_mx);
+        crepe_call_work();
+    }
+    return NULL;
+}
+static void call_start(void)
+{
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&tx_mx, &a);
+    pthread_mutex_init(&irq_mx, &a);
+    if (pthread_create(&call_th, NULL, call_main, NULL) == 0) {
+        pthread_detach(call_th);
+        crepe_call_async = 1;
+    }
+}
+#endif
+#define TX_LOCK_() crepe_tx_lock()
+#define TX_UNLOCK_() crepe_tx_unlock()
+#else
+#define TX_LOCK_() ((void)0)
+#define TX_UNLOCK_() ((void)0)
 #endif
 
 static sock_t lsock = BAD_SOCK, csock = BAD_SOCK;
@@ -139,7 +279,9 @@ int16_t crepe_port_getc(void)
 #else
     if (rxn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { rxn = 0; return -1; }
 #endif
+    TX_LOCK_(); /* the call thread may be sending */
     drop_client();                      /* 0 = orderly close, <0 = error */
+    TX_UNLOCK_();
     return -1;
 }
 
@@ -203,8 +345,10 @@ uint32_t crepe_micros(void) { return (uint32_t)crepe_host_micros64(); }
  * a single-UART board.  The PC shows them as [log]. */
 void crepe_host_print(const char *s)
 {
+    TX_LOCK_(); /* not inside a frame the other thread sends */
     while (*s) crepe_port_putc((uint8_t)*s++);
     crepe_port_flush();
+    TX_UNLOCK_();
 }
 
 /* ---- --parent: end with the editor -------------------------------------
@@ -306,6 +450,10 @@ int main(int argc, char **argv)
     }
     getsockname(lsock, (struct sockaddr *)&a, &alen);
     set_nonblock(lsock);
+    (void)crepe_host_micros64(); /* the clock starts here, on this thread */
+#if CREPE_CALL_TASK
+    call_start();
+#endif
     printf("crepe-sim listening on 127.0.0.1:%u\n", ntohs(a.sin_port));
     fflush(stdout);
 
@@ -321,6 +469,9 @@ int main(int argc, char **argv)
             }
         }
         crepe_poll();
+#if CREPE_CALL_TASK
+        call_wait_short();
+#endif
         if (rxi >= rxn) wait_io();
 #ifdef CREPE_SIM_COVERAGE
         {   /* once a second: a write stalls the loop, and timed tests

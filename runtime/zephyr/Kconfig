@@ -18,15 +18,37 @@ config CREPE_THREAD_STACK_SIZE
 	int "Stack of the CREPE thread"
 	default 4096
 	help
-	  Called functions run on this thread: raise it for functions with big
-	  locals or printf.
+	  %repeat functions run on this thread, and called functions too
+	  without CREPE_CALL_THREAD: raise it for functions with big locals or
+	  printf.
+
+config CREPE_CALL_THREAD
+	bool "Called functions on a thread of their own"
+	default y
+	help
+	  A call runs on a second thread, one priority below the CREPE thread,
+	  which goes on answering: watches, graphs, %repeat and traces keep
+	  going during a long call (a second call is refused until it ends).
+	  A %repeat function then runs beside a call: guard what they share.
+	  Costs the thread's stack (CREPE_CALL_THREAD_STACK_SIZE, 4096 by
+	  default) and a frame buffer (about 260 bytes): on a board with
+	  little RAM turn it off.
+
+config CREPE_CALL_THREAD_STACK_SIZE
+	int "Stack of the thread called functions run on"
+	default CREPE_THREAD_STACK_SIZE
+	depends on CREPE_CALL_THREAD
+	help
+	  Raise it for functions with big locals or printf.
 
 config CREPE_THREAD_PRIORITY
 	int "Priority of the CREPE thread"
 	default 7
 	help
 	  A preemptible priority (0 and up): a long called function then does
-	  not starve threads of higher priority.
+	  not starve threads of higher priority.  The call thread
+	  (CREPE_CALL_THREAD) runs one below it: keep this below
+	  CONFIG_NUM_PREEMPT_PRIORITIES - 1.
 
 config CREPE_RX_BUFFER_SIZE
 	int "Receive buffer of the link"

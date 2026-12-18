@@ -232,6 +232,13 @@ void crepe_frame_send(uint8_t *raw, crepe_len_t plen, uint8_t seq, uint8_t type)
 void crepe_poll(void)
 {
     int16_t c;
+#if CREPE_CALL_TASK
+    /* a called function's own crepe_poll() on the worker: crepe_poll()'s
+     * task goes on polling meanwhile, two would take each other's bytes */
+    if (crepe_call_async && crepe_port_in_call_task())
+        return;
+    crepe_call_poll(); /* the worker's answer, once ready */
+#endif
 #ifdef CREPE_POLL_HOOK
     CREPE_POLL_HOOK(); /* ESP32, UNO R4: drop the copy of the report the shell has shown */
 #endif

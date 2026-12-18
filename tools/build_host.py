@@ -105,8 +105,9 @@ def cmd_test():
     t = os.path.join(ROOT, "tests", "c")
     common = RT_SRC + [os.path.join(t, "test_port.c")]
     builds = [
+        # calls on a worker compiled in (the tests turn it on: crepe_call_async)
         ("test_runtime_full", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
-         ["CREPE_PORT_HOST"]),
+         ["CREPE_PORT_HOST", "CREPE_CALL_TASK=1"]),
         ("test_runtime_avrlike", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_RETAIN=0", "CREPE_LOG=0", "CREPE_I64=0", "CREPE_ARENA_SIZE=0",
           # the scheduler as an AVR build turns it on: one slot, 16 argument bytes
@@ -117,7 +118,8 @@ def cmd_test():
         ("test_runtime_notxq", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_TXQ=0"]),
         ("test_runtime_smallq", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
-         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_TXQ_SIZE=100", "CREPE_ARENA_SIZE=64", "CREPE_HANDLES=4"]),
+         ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=64", "CREPE_TXQ_SIZE=100", "CREPE_ARENA_SIZE=64", "CREPE_HANDLES=4",
+          "CREPE_CALL_TASK=1"]),
         ("test_runtime_nomem", [os.path.join(t, "test_runtime.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST", "CREPE_MEM=0", "CREPE_FRAME_MAX=200"]),
         # largest FRAME_MAX whose raw frame (FRAME_MAX + 4) still fits crepe_len_t = uint8_t
@@ -144,7 +146,7 @@ def cmd_sim(project, out):
         sys.exit("no src/rpc_table.c in %s (run `crepe bind` first)" % project)
     # the mock HAL (Arduino.h): a project's C files that call the Arduino API run too
     srcs += RT_SRC + [os.path.join(RT, "ports", "host", f) for f in ("crepe_port_host.c", "crepe_mock_arduino.c")]
-    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST", "CREPE_SIM=1"],
+    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST", "CREPE_SIM=1", "CREPE_CALL_TASK=1"],
                       [os.path.join(RT, "ports", "host"), os.path.join(RT, "ports", "host", "mock"),
                        os.path.join(project, "src")], icon=True)
     print(exe)

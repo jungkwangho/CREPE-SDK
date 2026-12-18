@@ -20,11 +20,18 @@
  * call crepe_log() (whole frames are sent under a mutex: CREPE_TX_LOCK).  Or
  * call crepe_begin(115200) and then crepe_poll() often from your own loop.
  *
- * Called functions run on the crepe task: CREPE_TASK_STACK bytes of stack
- * (default 6144; raise it for functions with big locals or printf), priority
- * CREPE_TASK_PRIORITY (2).  A long function that never waits starves that
- * core's idle task, and the task watchdog then complains: wait with
- * vTaskDelay() in long loops.
+ * With crepe_start() called functions run on a task of their own, crepe_call
+ * (CREPE_CALL_STACK bytes of stack, default 6144; raise it for functions
+ * with big locals or printf), while the crepe task (CREPE_TASK_STACK, 6144:
+ * %repeat functions run on it) answers watches, %repeat and traces
+ * meanwhile (docs/protocol.md 5.20; -DCREPE_CALL_TASK=0: on the crepe task
+ * as before).  crepe_call has priority CREPE_CALL_PRIORITY (one below the
+ * crepe task's CREPE_TASK_PRIORITY, 2), so the crepe task answers whatever
+ * the call does.  A %repeat function then runs beside a call (on a
+ * two-core chip at the same moment): one that shares data, a bus or a
+ * peripheral with the functions you call must guard it.  A long function
+ * that never waits starves that core's idle task, and the task watchdog
+ * then complains: wait with vTaskDelay() in long loops.
  *
  * Keep other output off the link: crepe_begin() sends ESP-IDF's log output
  * (ESP_LOGx, from tasks; not the early/ISR logs) to the shell as LOG frames
@@ -57,7 +64,14 @@
 #endif
 
 #ifndef CREPE_TASK_STACK
-#define CREPE_TASK_STACK 6144 /* called functions run on it */
+#define CREPE_TASK_STACK 6144 /* %repeat functions run on it (and calls without CREPE_CALL_TASK) */
+#endif
+#ifndef CREPE_CALL_STACK
+#define CREPE_CALL_STACK CREPE_TASK_STACK /* called functions run on it */
+#endif
+#ifndef CREPE_CALL_PRIORITY
+/* one below the crepe task: it answers whatever the call does (review A-L3) */
+#define CREPE_CALL_PRIORITY (CREPE_TASK_PRIORITY > 1 ? CREPE_TASK_PRIORITY - 1 : 1)
 #endif
 #ifndef CREPE_TASK_PRIORITY
 #define CREPE_TASK_PRIORITY 2
@@ -217,6 +231,10 @@ void crepe_begin(uint32_t baud)
 #endif
 }
 
+#if CREPE_CALL_TASK
+static uint8_t call_kicked; /* the crepe task's own: a call just went to the worker */
+#endif
+
 static void crepe_task(void *arg)
 {
     (void)arg;
@@ -226,13 +244,62 @@ static void crepe_task(void *arg)
         if (peeked < 0 && read_byte(&b, pdMS_TO_TICKS(10)) == 1)
             peeked = b;
         crepe_poll();
+#if CREPE_CALL_TASK
+        if (call_kicked) {
+            /* a short call: its answer at once, not after the next 10 ms
+             * read (review A-M1); a long one is answered after a read */
+            call_kicked = 0;
+            /* two ticks: at least one whole tick, wherever in a tick it
+             * started (1000 Hz: one tick may be almost nothing; re-check L1) */
+            if (ulTaskNotifyTake(pdTRUE, 2))
+                crepe_poll();
+        }
+#endif
     }
 }
+
+#if CREPE_CALL_TASK
+/* calls on a task of their own (crepe_core.c) */
+static TaskHandle_t call_task, poll_task;
+
+void crepe_port_call_kick(void)
+{
+    if (xTaskGetCurrentTaskHandle() == poll_task) {
+        ulTaskNotifyTake(pdTRUE, 0); /* a stale "done" from a long call */
+        call_kicked = 1;
+    }
+    xTaskNotifyGive(call_task);
+}
+void crepe_port_call_done(void)
+{
+    if (poll_task)
+        xTaskNotifyGive(poll_task);
+}
+uint8_t crepe_port_in_call_task(void) { return call_task && xTaskGetCurrentTaskHandle() == call_task; }
+
+static void call_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        crepe_call_work();
+    }
+}
+#endif
 
 void crepe_start(uint32_t baud)
 {
     crepe_begin(baud);
+#if CREPE_CALL_TASK
+    /* no memory for it: calls run on the crepe task, as with crepe_begin() */
+    if (xTaskCreate(call_main, "crepe_call", CREPE_CALL_STACK, NULL, CREPE_CALL_PRIORITY, &call_task) == pdPASS)
+        crepe_call_async = 1;
+#endif
+#if CREPE_CALL_TASK
+    if (xTaskCreate(crepe_task, "crepe", CREPE_TASK_STACK, NULL, CREPE_TASK_PRIORITY, &poll_task) != pdPASS)
+#else
     if (xTaskCreate(crepe_task, "crepe", CREPE_TASK_STACK, NULL, CREPE_TASK_PRIORITY, NULL) != pdPASS)
+#endif
         crepe_log("crepe: no memory for the crepe task", 35); /* the shell shows it if it listens */
 }
 

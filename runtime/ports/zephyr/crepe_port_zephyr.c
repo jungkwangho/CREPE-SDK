@@ -16,6 +16,13 @@
  * crepe_log() (whole frames are sent under a mutex: CREPE_TX_LOCK).  Or
  * call crepe_begin(115200) and then crepe_poll() often from your own loop.
  *
+ * With crepe_start() a called function runs on a second thread
+ * (CONFIG_CREPE_CALL_THREAD, CONFIG_CREPE_CALL_THREAD_STACK_SIZE; one
+ * priority below the CREPE thread): the CREPE thread answers watches,
+ * %repeat and traces meanwhile (docs/protocol.md 5.20).  A %repeat function
+ * then runs beside a call: one that shares data, a bus or a peripheral with
+ * the functions you call must guard it.
+ *
  * printk() (CONFIG_PRINTK=y) and printf() go to the shell as LOG frames, a
  * line each (CREPE_LOG_REDIRECT; crepe_begin() installs the hooks).
  *
@@ -613,6 +620,28 @@ void crepe_begin(uint32_t baud)
 static K_THREAD_STACK_DEFINE(crepe_stack, CONFIG_CREPE_THREAD_STACK_SIZE);
 static struct k_thread crepe_thread;
 
+#if CREPE_CALL_TASK
+/* calls on a thread of their own (crepe_core.c) */
+static K_THREAD_STACK_DEFINE(call_stack, CONFIG_CREPE_CALL_THREAD_STACK_SIZE);
+static struct k_thread call_thread;
+static K_SEM_DEFINE(call_sem, 0, 1);
+
+void crepe_port_call_kick(void) { k_sem_give(&call_sem); }
+void crepe_port_call_done(void) { k_sem_give(&rx_sem); } /* the answer goes out at once */
+uint8_t crepe_port_in_call_task(void) { return k_current_get() == &call_thread; }
+
+static void call_main(void *a, void *b, void *c)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    for (;;) {
+        k_sem_take(&call_sem, K_FOREVER);
+        crepe_call_work();
+    }
+}
+#endif
+
 static void crepe_main(void *a, void *b, void *c)
 {
     (void)a;
@@ -631,6 +660,14 @@ void crepe_start(uint32_t baud)
         return;
     started = 1;
     crepe_begin(baud);
+#if CREPE_CALL_TASK
+    /* one priority below the CREPE thread: it answers whatever the call
+     * does, time slicing or not (review A-L3) */
+    k_thread_create(&call_thread, call_stack, K_THREAD_STACK_SIZEOF(call_stack), call_main, NULL, NULL, NULL,
+                    CONFIG_CREPE_THREAD_PRIORITY + 1, 0, K_NO_WAIT);
+    k_thread_name_set(&call_thread, "crepe_call");
+    crepe_call_async = 1; /* before the CREPE thread's first crepe_poll() */
+#endif
     k_thread_create(&crepe_thread, crepe_stack, K_THREAD_STACK_SIZEOF(crepe_stack), crepe_main, NULL, NULL,
                     NULL, CONFIG_CREPE_THREAD_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(&crepe_thread, "crepe");
