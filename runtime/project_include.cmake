@@ -2,6 +2,16 @@
 # CMakeLists.txt: it gives main/CMakeLists.txt crepe_bind().
 idf_build_set_property(CREPE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
+# the network link (docs/protocol.md 12): a project with a key file
+# (`crepe key new`) builds everything with CREPE_NET=1, and crepe bind
+# writes the key into crepe_key.c beside the tables.  Without one,
+# crepe_start_tcp() fails the build (crepe.h).  A key added or removed
+# later takes a configure (idf.py reconfigure, or a clean build).
+if(EXISTS "${CMAKE_SOURCE_DIR}/crepe.key")
+    idf_build_set_property(COMPILE_DEFINITIONS "CREPE_NET=1" APPEND)
+    idf_build_set_property(CREPE_NET 1)
+endif()
+
 # crepe_bind(): call it in the CMakeLists.txt of the component whose
 # functions the shell calls (main/), after idf_component_register.
 #
@@ -31,6 +41,8 @@ function(crepe_bind)
     get_filename_component(src_name "${src_dir}" NAME)
     set(table "${src_dir}/rpc_table.c")
     set(table_cpp "${src_dir}/rpc_table_cpp.cpp")
+    set(key_src "${src_dir}/crepe_key.c")
+    idf_build_get_property(net CREPE_NET)
     set(stamp "${CMAKE_CURRENT_BINARY_DIR}/crepe_bind.stamp")
 
     # the tables exist from the first configure: the glob below would else
@@ -43,6 +55,12 @@ function(crepe_bind)
         file(WRITE "${table}" "/* written by crepe bind at build time */\n")
         file(REMOVE "${stamp}")
     endif()
+    # with a key: the key's source, written by the bind step (a stand-in
+    # that holds no key until then; the link needs crepe_net_psk)
+    if(net AND NOT EXISTS "${key_src}")
+        file(WRITE "${key_src}" "/* written by crepe bind at build time */\n")
+        file(REMOVE "${stamp}")
+    endif()
     if(NOT EXISTS "${table_cpp}")
         file(WRITE "${table_cpp}" "/* CREPE (components/crepe/idf/crepe_bind.py): no C++ functions to bind; crepe bind writes the C++ table here when there are */\n")
         file(REMOVE "${stamp}")
@@ -52,7 +70,10 @@ function(crepe_bind)
         "${src_dir}/*.c" "${src_dir}/*.cpp" "${src_dir}/*.cc" "${src_dir}/*.cxx"
         "${src_dir}/*.h" "${src_dir}/*.hpp" "${src_dir}/*.hh" "${src_dir}/*.hxx"
         "${project}/include/*.h" "${project}/include/*.hpp")
-    list(REMOVE_ITEM inputs "${table}" "${table_cpp}")
+    list(REMOVE_ITEM inputs "${table}" "${table_cpp}" "${key_src}")
+    if(net)
+        list(APPEND inputs "${project}/crepe.key")
+    endif()
     # a new crepe (the extension passes its own) or other build flags bind again (review #9 L8)
     list(APPEND inputs "${build_dir}/compile_commands.json")
     if(DEFINED ENV{CREPE_BIN} AND EXISTS "$ENV{CREPE_BIN}")
@@ -61,8 +82,12 @@ function(crepe_bind)
 
     # a stamp, not the tables, is the output: crepe leaves a table it would
     # not change untouched, which would make the step run at every build
+    set(made "${table}" "${table_cpp}" "${project}/rpc_manifest.json")
+    if(net)
+        list(APPEND made "${key_src}")
+    endif()
     add_custom_command(OUTPUT "${stamp}"
-        BYPRODUCTS "${table}" "${table_cpp}" "${project}/rpc_manifest.json"
+        BYPRODUCTS ${made}
         COMMAND "${python}" "${crepe_dir}/idf/crepe_bind.py"
             --project "${project}" --src "${src_name}"
             --compile-commands "${build_dir}/compile_commands.json" --stamp "${stamp}"
@@ -80,8 +105,14 @@ function(crepe_bind)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-u RPC_TABLE")
 
     get_target_property(srcs ${COMPONENT_LIB} SOURCES)
-    list(FILTER srcs EXCLUDE REGEX "(^|/)rpc_table(_cpp)?\\.(c|cpp)$")
-    set_property(TARGET ${COMPONENT_LIB} PROPERTY SOURCES ${srcs} "${table}" "${table_cpp}")
+    list(FILTER srcs EXCLUDE REGEX "(^|/)(rpc_table(_cpp)?\\.(c|cpp)|crepe_key\\.c)$")
+    if(net)
+        # only the runtime refers to the key, as to the table
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-u crepe_net_psk")
+        set_property(TARGET ${COMPONENT_LIB} PROPERTY SOURCES ${srcs} "${table}" "${table_cpp}" "${key_src}")
+    else()
+        set_property(TARGET ${COMPONENT_LIB} PROPERTY SOURCES ${srcs} "${table}" "${table_cpp}")
+    endif()
 endfunction()
 
 # The board sends crepe_build_id in HELLO; crepe writes a hash of the image

@@ -2,8 +2,10 @@
 """Host builds of the C runtime: unit tests, golden vector test, crepe-sim.
 
   python tools/build_host.py test                 build + run C tests
-  python tools/build_host.py sim <project> [-o exe]
-        build crepe-sim from <project>/src/*.c + <project>/src/rpc_table.c
+  python tools/build_host.py sim <project> [-o exe] [--key FILE]
+        build crepe-sim from <project>/src/*.c + <project>/src/rpc_table.c;
+        --key: with the network link (protocol.md 12) and that key file
+        (one line of 64 hex digits, `crepe key new`), run with --net-port
 
 Compiler: $CREPE_CC or $CC if set (cl forces MSVC on Windows), else gcc/clang on PATH, else MSVC (located via vswhere).
 CREPE_COVERAGE=1 adds clang source-based coverage flags (see tools/coverage.py);
@@ -18,7 +20,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RT = os.path.join(ROOT, "runtime")
-RT_SRC = [os.path.join(RT, "src", f) for f in ("crepe_frame.c", "crepe_core.c", "crepe_codec.c", "crepe_txq.c")]
+RT_SRC = [os.path.join(RT, "src", f) for f in ("crepe_frame.c", "crepe_core.c", "crepe_codec.c", "crepe_txq.c", "crepe_net.c")]
 OUT = os.environ.get("CREPE_TEST_OUT") or os.path.join(ROOT, "build", "host")
 COVERAGE = os.environ.get("CREPE_COVERAGE") == "1"
 
@@ -127,11 +129,17 @@ def cmd_test():
          ["CREPE_PORT_HOST", "CREPE_FRAME_MAX=251"]),
         ("test_vectors", [os.path.join(t, "test_vectors.c"), os.path.join(t, "test_rpc_table.c")],
          ["CREPE_PORT_HOST"]),
+        # the network link (protocol.md 12): auth.txt, handshake, link rules
+        ("test_net", [os.path.join(t, "test_net.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_NET=1"]),
+        # and over BLE (12.6): the slot after TCP's
+        ("test_net_ble", [os.path.join(t, "test_net.c"), os.path.join(t, "test_rpc_table.c")],
+         ["CREPE_PORT_HOST", "CREPE_NET=1", "CREPE_NET_BLE=1"]),
     ]
     failed = 0
     for name, extra, defs in builds:
         exe = compile_exe(exe_name(name), common + extra, defs)
-        args = [exe] + ([os.path.join(ROOT, "tests", "vectors")] if name == "test_vectors" else [])
+        args = [exe] + ([os.path.join(ROOT, "tests", "vectors")] if name in ("test_vectors", "test_net", "test_net_ble") else [])
         r = subprocess.run(args, capture_output=True, text=True, errors="replace")
         print("== %s (exit %d)\n%s" % (name, r.returncode, (r.stdout + r.stderr).rstrip()))
         failed += r.returncode != 0
@@ -140,13 +148,37 @@ def cmd_test():
     print("all C tests passed")
 
 
-def cmd_sim(project, out):
+def key_c(key_file, out_dir):
+    """The key file as C: `crepe_net_psk` (protocol.md 12.1).  A key file of
+    any other shape than 64 hex digits is refused."""
+    with open(key_file, encoding="ascii") as f:
+        k = f.read().strip()
+    if len(k) != 64 or any(c not in "0123456789abcdefABCDEF" for c in k):
+        sys.exit("%s: a key file is one line of 64 hex digits (crepe key new)" % key_file)
+    os.makedirs(out_dir, exist_ok=True)
+    p = os.path.join(out_dir, "crepe_key.c")
+    body = ", ".join("0x" + k[i:i + 2] for i in range(0, 64, 2))
+    with open(p, "w", encoding="ascii", newline="\n") as f:
+        f.write("/* generated from %s: the network key (do not commit) */\n"
+                "#include <stdint.h>\nconst uint8_t crepe_net_psk[32] = {%s};\n"
+                % (os.path.basename(key_file), body))
+    return p
+
+
+def cmd_sim(project, out, key=None):
     srcs = sorted(glob.glob(os.path.join(project, "src", "*.c")))
     if not any(s.endswith("rpc_table.c") for s in srcs):
         sys.exit("no src/rpc_table.c in %s (run `crepe bind` first)" % project)
     # the mock HAL (Arduino.h): a project's C files that call the Arduino API run too
     srcs += RT_SRC + [os.path.join(RT, "ports", "host", f) for f in ("crepe_port_host.c", "crepe_mock_arduino.c")]
-    exe = compile_exe(out or exe_name("crepe-sim"), srcs, ["CREPE_PORT_HOST", "CREPE_SIM=1", "CREPE_CALL_TASK=1"],
+    defs = ["CREPE_PORT_HOST", "CREPE_SIM=1", "CREPE_CALL_TASK=1"]
+    if key:
+        # the key given here, not the project's own copy (`crepe bind` writes
+        # src/crepe_key.c too): one definition of crepe_net_psk
+        srcs = [s for s in srcs if os.path.basename(s) != "crepe_key.c"]
+        srcs.append(key_c(key, os.path.join(OUT, "sim-key")))
+        defs.append("CREPE_NET=1")
+    exe = compile_exe(out or exe_name("crepe-sim"), srcs, defs,
                       [os.path.join(RT, "ports", "host"), os.path.join(RT, "ports", "host", "mock"),
                        os.path.join(project, "src")], icon=True)
     print(exe)
@@ -162,7 +194,8 @@ def main():
         if len(a) < 2:
             sys.exit(__doc__)
         out = a[a.index("-o") + 1] if "-o" in a else None
-        cmd_sim(os.path.abspath(a[1]), out)
+        key = a[a.index("--key") + 1] if "--key" in a else None
+        cmd_sim(os.path.abspath(a[1]), out, key)
 
 
 if __name__ == "__main__":

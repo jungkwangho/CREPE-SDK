@@ -13,6 +13,12 @@
 #   west flash
 #   crepe shell --serial <port> --manifest rpc_manifest.json
 #
+# The BLE link (ESP32-C3/-S3, nRF ...): `crepe key new` here, then
+#   west build -b esp32c3_supermini -- -DEXTRA_CONF_FILE=ble.conf
+#   crepe shell --ble --key crepe.key --manifest rpc_manifest.json
+# (ESP32: west blobs fetch hal_espressif; the Bluetooth host needs the
+# mbedtls and tf-psa-crypto modules.)
+#
 # The runtime is a Zephyr module: crepe/ in the application (the CREPE
 # extension copies it there; in the repository, ../../runtime).
 cmake_minimum_required(VERSION 3.20.0)

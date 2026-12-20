@@ -24,6 +24,7 @@
 #include "esp_app_desc.h"
 #include "freertos/task.h"
 #include "soc/soc.h"
+#include "esp_attr.h"
 
 #define CREPE_DUMP_MAGIC 0x31445243u /* "CRD1" */
 #define CREPE_DUMP_STACK 64
@@ -42,6 +43,25 @@ struct crepe_dump crepe_dump;
 extern const volatile uint32_t crepe_build_id;
 static uint8_t loaded; /* a report from flash is in crepe_dump */
 
+/* The network key's HMAC was running (crepe_net.c, docs/protocol.md 12.1):
+ * kept over the panic's restart (RTC memory not cleared at a software
+ * reset), so a crash then leaves the registers, which may hold keyed hash
+ * state, out of the report.  Read once at start. */
+#define CRYPTO_MARK 0x4B455931u /* "KEY1" */
+static RTC_NOINIT_ATTR uint32_t crypto_mark;
+static int crypto_depth;
+static uint8_t crypto_seen, crypto_was;
+
+void crepe_esp_crypto(int on)
+{
+    if (on) {
+        if (__atomic_fetch_add(&crypto_depth, 1, __ATOMIC_ACQ_REL) == 0)
+            crypto_mark = CRYPTO_MARK;
+    } else if (__atomic_sub_fetch(&crypto_depth, 1, __ATOMIC_ACQ_REL) == 0) {
+        crypto_mark = 0;
+    }
+}
+
 static uint32_t crc32(const uint8_t *p, uint32_t n)
 {
     uint32_t c = 0xFFFFFFFFu;
@@ -59,6 +79,11 @@ void crepe_esp_crash_load(void)
     esp_core_dump_summary_t *s;
     char elf[sizeof s->app_elf_sha256 + 1];
     uint32_t i;
+    if (!crypto_seen) {
+        crypto_seen = 1;
+        crypto_was = crypto_mark == CRYPTO_MARK;
+        crypto_mark = 0;
+    }
     if (loaded || esp_core_dump_image_check() != ESP_OK)
         return;
     s = (esp_core_dump_summary_t *)calloc(1, sizeof *s); /* 1 KB on RISC-V */
@@ -114,6 +139,12 @@ void crepe_esp_crash_load(void)
     }
 #endif
     free(s);
+    if (crypto_was) {
+        /* the key's HMAC was running: no data registers; sp, the return
+         * address and pc (places, not values) stay */
+        memset(d->regs, 0, 13 * sizeof d->regs[0]);
+        d->regs[16] = 0;
+    }
     d->crc = crc32((const uint8_t *)&d->size, (uint32_t)((uintptr_t)&d->crc - (uintptr_t)&d->size));
     d->magic = CREPE_DUMP_MAGIC;
     loaded = 1;

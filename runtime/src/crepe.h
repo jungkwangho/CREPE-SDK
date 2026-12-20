@@ -23,7 +23,7 @@ extern "C" {
 enum {
     CREPE_T_HELLO = 0x01, CREPE_T_PING = 0x02, CREPE_T_PONG = 0x03,
     CREPE_T_CALL = 0x10, CREPE_T_BUSY = 0x11, CREPE_T_RET = 0x12,
-    CREPE_T_ERR = 0x13, CREPE_T_LOG = 0x14, CREPE_T_LOST = 0x15,
+    CREPE_T_ERR = 0x13, CREPE_T_LOG = 0x14, CREPE_T_LOST = 0x15, CREPE_T_RESET = 0x16,
     CREPE_T_STREAM = 0x20, CREPE_T_DATA = 0x21, CREPE_T_SIM_SET = 0x60,
     CREPE_T_ALLOC = 0x30, CREPE_T_FREE = 0x31,
     CREPE_T_MEM_READ = 0x40, CREPE_T_MEM_WRITE = 0x41,
@@ -37,7 +37,7 @@ enum {
     CREPE_E_UNKNOWN_ID = 0x04, CREPE_E_ARGS = 0x05, CREPE_E_RESULT_LOST = 0x06,
     CREPE_E_RANGE = 0x07, CREPE_E_ARENA_FULL = 0x08, CREPE_E_BAD_HANDLE = 0x09,
     CREPE_E_NO_SLOT = 0x0A, CREPE_E_SIG = 0x0B, CREPE_E_TOO_BIG = 0x0C,
-    CREPE_E_BUS = 0x0D, CREPE_E_BUSY = 0x0E
+    CREPE_E_BUS = 0x0D, CREPE_E_BUSY = 0x0E, CREPE_E_LINK = 0x0F
 };
 
 enum {
@@ -45,7 +45,7 @@ enum {
     CREPE_F_RETAIN = 1u << 3, CREPE_F_MEM = 1u << 4, CREPE_F_I64 = 1u << 5,
     CREPE_F_WDT = 1u << 6, CREPE_F_USB_RESET = 1u << 7, CREPE_F_REG = 1u << 8,
     CREPE_F_SAMPLE = 1u << 9, CREPE_F_TRACE = 1u << 10, CREPE_F_SIM = 1u << 11,
-    CREPE_F_CALL_TASK = 1u << 12
+    CREPE_F_CALL_TASK = 1u << 12, CREPE_F_NET = 1u << 13
 };
 
 #if CREPE_ENABLED
@@ -105,6 +105,76 @@ void crepe_start(uint32_t baud);
  * own runs crepe_poll(). */
 void crepe_begin(uint32_t baud);
 void crepe_start(uint32_t baud);
+#endif
+#if defined(ESP_PLATFORM) && !defined(__ZEPHYR__)
+/* The network link (docs/protocol.md 12): the board takes the shell's
+ * authenticated TCP connections on `port` (crepe shell --tcp IP:port --key
+ * crepe.key), beside the serial link.  Call it after crepe_start() or
+ * crepe_begin() (Arduino-ESP32: in setup(), with crepe_poll() in loop()),
+ * once the network is up (Wi-Fi joined).  0, or -1 when the
+ * port cannot be opened.  It needs the project's key: `crepe key new` in
+ * the project folder; without one the build fails here.
+ *
+ * flags: CREPE_TCP_MDNS also announces the board on mDNS (service
+ * _crepe._tcp, named crepe_name()), so `crepe shell --tcp CREPE-xxxx`
+ * and `%transport tcp` find it without its address.  It needs ESP-IDF's
+ * mdns component (Arduino-ESP32 has it; ESP-IDF: espressif/mdns).  If the
+ * program started mDNS itself, its host name stays and the service is
+ * added: a program with its own mDNS (mdns_init, Arduino's MDNS.begin)
+ * starts it before this call, as a later mdns_init fails (ESP_ERR_INVALID_STATE). */
+#define CREPE_TCP_MDNS 0x01
+#if CREPE_NET
+int crepe_start_tcp(uint16_t port, uint8_t flags);
+/* The board's name on the network: the BLE advertising name (and mDNS's).
+ * CREPE-xxxx (the end of the chip's MAC) unless set, before the link starts;
+ * up to 31 characters. */
+void crepe_set_name(const char *name);
+const char *crepe_name(void);
+#elif defined(__GNUC__)
+__attribute__((error("crepe_start_tcp needs the network key: run `crepe key new` in the project folder, then build again")))
+int crepe_start_tcp(uint16_t port, uint8_t flags);
+#else
+int crepe_start_tcp(uint16_t port, uint8_t flags);
+#endif
+/* The network link over BLE (docs/protocol.md 12.6, ESP-IDF with NimBLE:
+ * CONFIG_BT_NIMBLE_ENABLED=y in sdkconfig, and the project's key).
+ * crepe_start_ble(name or NULL): CREPE starts NimBLE and advertises the
+ * board (crepe shell --ble [name] --key crepe.key); 0, or -1.  A program
+ * that runs NimBLE itself calls crepe_ble_register() before the host starts
+ * instead, advertises the board itself and passes every GAP event of its
+ * connections to crepe_ble_gap_event (a struct ble_gap_event *).  On
+ * Bluedroid (the classic ESP32 under Arduino) only crepe_start_ble: CREPE
+ * takes BLE's GAP and GATTS callbacks (one each in Bluedroid: a program's
+ * own GATT server stops getting events); crepe_ble_register returns -1
+ * there.  Zephyr: the service is there from the build; crepe_start_ble
+ * turns Bluetooth on and advertises, or a program advertises itself. */
+#if CREPE_NET && CREPE_NET_BLE
+int crepe_start_ble(const char *name);
+int crepe_ble_register(void);
+int crepe_ble_gap_event(void *event);
+#elif defined(__GNUC__)
+__attribute__((error("crepe_start_ble needs Bluetooth (ESP-IDF: NimBLE or Bluedroid in sdkconfig; Arduino-ESP32: -DCREPE_NET_BLE=1 in build_flags) and the network key (crepe key new)")))
+int crepe_start_ble(const char *name);
+#else
+int crepe_start_ble(const char *name);
+#endif
+#endif
+#if defined(CREPE_PORT_ZEPHYR)
+/* Zephyr: the BLE link (ports/zephyr/crepe_ble_zephyr.c); no TCP link yet.
+ * The board's name: CREPE-xxxx (the end of the chip's ID, CONFIG_HWINFO)
+ * unless set, before crepe_start_ble. */
+#if CREPE_NET
+void crepe_set_name(const char *name);
+const char *crepe_name(void);
+#endif
+#if CREPE_NET && CREPE_NET_BLE
+int crepe_start_ble(const char *name);
+int crepe_ble_register(void);
+int crepe_ble_gap_event(void *event);
+#elif defined(__GNUC__)
+__attribute__((error("crepe_start_ble needs Bluetooth (Zephyr: CONFIG_BT=y and CONFIG_BT_PERIPHERAL=y in prj.conf) and the network key (crepe key new)")))
+int crepe_start_ble(const char *name);
+#endif
 #endif
 #if CREPE_CALL_TASK
 /* Calls on a task of their own (crepe_config.h, docs/protocol.md 5.20).
@@ -175,6 +245,9 @@ static inline void crepe_logf(const char *fmt, ...) { (void)fmt; }
 static inline void crepe_vlogf(const char *fmt, va_list ap) { (void)fmt; (void)ap; }
 static inline void crepe_begin(uint32_t baud) { (void)baud; }
 static inline void crepe_start(uint32_t baud) { (void)baud; }
+#define CREPE_TCP_MDNS 0x01
+static inline int crepe_start_tcp(uint16_t port, uint8_t flags) { (void)port; (void)flags; return -1; }
+static inline int crepe_start_ble(const char *name) { (void)name; return -1; }
 #endif
 
 #ifdef __cplusplus

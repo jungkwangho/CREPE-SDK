@@ -1,0 +1,4 @@
+## ESP-IDF Component Manager: mDNS for crepe_start_tcp(..., CREPE_TCP_MDNS)
+## (the board is found by name: crepe shell --tcp CREPE-xxxx)
+dependencies:
+  espressif/mdns: "^1.4"

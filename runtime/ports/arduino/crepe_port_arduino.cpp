@@ -188,6 +188,12 @@ static void crepe_usb_reset_start(void)
 }
 #endif
 
+#if defined(ARDUINO_ARCH_ESP32) && CREPE_NET
+/* RESET over the network (ports/espidf/crepe_net_lwip.c, which gives
+ * crepe_start_tcp): Serial's output out first */
+void crepe_port_net_drain(void) { Serial.flush(); }
+#endif
+
 void crepe_begin(uint32_t baud)
 {
     Serial.begin(baud);

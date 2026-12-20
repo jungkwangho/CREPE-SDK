@@ -134,7 +134,7 @@ def compile_entries(path, src_dir):
     for e in db:
         f = os.path.normcase(os.path.abspath(os.path.join(e.get("directory", ""), e.get("file", ""))))
         name = os.path.basename(f)
-        if not f.startswith(root) or name in ("rpc_table.c", CPP_TABLE):
+        if not f.startswith(root) or name in ("rpc_table.c", CPP_TABLE, "crepe_key.c"):
             continue
         ext = os.path.splitext(f)[1]
         if ext == ".c" and not c:

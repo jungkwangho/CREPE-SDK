@@ -27,5 +27,14 @@ endif()
 idf_component_register(
     SRCS ${crepe_srcs} "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_port_espidf.c"
          "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_crash_esp32.c"
+         "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_net_lwip.c"
+         "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_ble_nimble.c"
+         "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_ble_bluedroid.c"
+         "${CMAKE_CURRENT_LIST_DIR}/ports/espidf/crepe_mdns.c"
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
-    PRIV_REQUIRES ${crepe_drivers} esp_timer espcoredump esp_app_format)
+    # bt: NimBLE's or Bluedroid's headers, used only when the project turns one on
+    PRIV_REQUIRES ${crepe_drivers} esp_timer espcoredump esp_app_format lwip bt)
+
+# mDNS (CREPE_TCP_MDNS): the registry's espressif/mdns, when the project has
+# it (idf_component.yml); crepe_mdns.c compiles to a log line otherwise
+idf_component_optional_requires(PRIVATE espressif__mdns mdns)

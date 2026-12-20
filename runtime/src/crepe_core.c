@@ -4,6 +4,9 @@
 #include <string.h>
 #include "crepe.h"
 #include "crepe_rpc.h"
+#if CREPE_NET
+#include "crepe_net.h"
+#endif
 
 #if CREPE_ENABLED
 
@@ -62,7 +65,12 @@ extern uint8_t crepe_call_async;
 #else
 #define FEATURES_CALL 0
 #endif
-#define FEATURES_NOW ((uint16_t)(FEATURES | FEATURES_USB | FEATURES_CALL))
+#if CREPE_NET
+#define FEATURES_NET CREPE_F_NET
+#else
+#define FEATURES_NET 0
+#endif
+#define FEATURES_NOW ((uint16_t)(FEATURES | FEATURES_USB | FEATURES_CALL | FEATURES_NET))
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)v); put16(p + 2, (uint16_t)(v >> 16)); }
@@ -367,6 +375,13 @@ static uint8_t call_state; /* CALL_IDLE, CALL_QUEUED (the worker's), CALL_DONE *
 #define CALL_QUEUED 1
 #define CALL_DONE 2
 static uint8_t call_seq, call_type;
+#if CREPE_NET
+/* the link the CALL came on: its answer goes there (12.5), and only while
+ * that network session lasts */
+static uint8_t call_link;
+static int8_t call_slot;
+static uint32_t call_sess;
+#endif
 static uint8_t call_gen_at;           /* call_gen when it started */
 static crepe_len_t call_plen;         /* the request's payload, then the answer's */
 static rpc_fn_t call_fn;
@@ -406,7 +421,19 @@ void crepe_call_poll(void)
          * and then it has sent nothing else).  Any request since means the
          * PC saw BUSY and never resends the CALL - and a REG write or read
          * among them keeps its own answer for its own resend (review A-L1). */
+#if CREPE_NET
+        uint8_t rl = crepe_rx_link;
+        int8_t rs = crepe_rx_slot;
+        if (!CREPE_LINK_IS_NET(call_link) || crepe_net_session(call_slot) == call_sess) {
+            crepe_rx_link = call_link; /* poll task: nothing else answers now */
+            crepe_rx_slot = call_slot;
+            reply_from(call_buf, call_plen, call_seq, call_type, last_seq == call_seq);
+        }
+        crepe_rx_link = rl;
+        crepe_rx_slot = rs;
+#else
         reply_from(call_buf, call_plen, call_seq, call_type, last_seq == call_seq);
+#endif
     }
     CALL_STORE(CALL_IDLE);
 }
@@ -465,6 +492,11 @@ static void do_call(uint8_t seq, crepe_len_t plen)
         call_plen = plen;
         call_seq = seq;
         call_gen_at = call_gen;
+#if CREPE_NET
+        call_link = crepe_rx_link;
+        call_slot = crepe_rx_slot;
+        call_sess = CREPE_LINK_IS_NET(call_link) ? crepe_net_session(call_slot) : 0;
+#endif
         call_fn = fn;
         call_stub = stub;
         CALL_STORE(CALL_QUEUED);
@@ -704,6 +736,13 @@ static uint8_t *mem_ptr(uint8_t seq, uint32_t addr, crepe_len_t n, crepe_len_t m
         err(seq, CREPE_E_RANGE, 0, 0, 0);
         return 0;
     }
+#if CREPE_NET
+    /* the key and the session keys, on every link (protocol.md 12.1) */
+    if (crepe_net_secret_overlaps((uintptr_t)CREPE_ADDR_TO_PTR(addr), n)) {
+        err(seq, CREPE_E_RANGE, 0, 0, 0);
+        return 0;
+    }
+#endif
     return CREPE_ADDR_TO_PTR(addr);
 }
 
@@ -1137,7 +1176,11 @@ static void do_sample_start(uint8_t seq, crepe_len_t plen)
                 err(seq, CREPE_E_ARGS, 0, 0, 0);
                 return;
             }
-            if (a < CREPE_RAM_START || a > CREPE_RAM_END || w > CREPE_RAM_END - a) {
+            if (a < CREPE_RAM_START || a > CREPE_RAM_END || w > CREPE_RAM_END - a
+#if CREPE_NET
+                || crepe_net_secret_overlaps((uintptr_t)CREPE_ADDR_TO_PTR(a), w)
+#endif
+            ) {
                 err(seq, CREPE_E_RANGE, 0, 0, 0);
                 return;
             }
@@ -1266,11 +1309,39 @@ uint8_t *rpc_park_end(const uint8_t *p)
 }
 #endif
 
+#if CREPE_NET
+/* One active link (protocol.md 12.5): HELLO makes the link it came on the
+ * session's; on another link only a HELLO with take = 1 does, and anything
+ * else is answered E_LINK (detail: the active link) with nothing changed. */
+static int link_ok(uint8_t seq, uint8_t type, crepe_len_t plen)
+{
+    uint8_t rx = crepe_rx_link;
+    int same = crepe_active_link == rx && (!CREPE_LINK_IS_NET(rx) || crepe_active_slot == crepe_rx_slot);
+    if (same || crepe_active_link == CREPE_LINK_NONE || (type == CREPE_T_HELLO && plen >= 1 && crepe_buf[3] == 1)) {
+        if (type == CREPE_T_HELLO)
+            crepe_net_set_active(rx, CREPE_LINK_IS_NET(rx) ? crepe_rx_slot : -1);
+        return 1;
+    }
+    err(seq, CREPE_E_LINK, 1, crepe_active_link, 0);
+    return 0;
+}
+#endif
+
 void crepe_dispatch(void)
 {
     uint8_t seq = crepe_buf[1];
     uint8_t type = crepe_buf[2];
     crepe_len_t plen = (crepe_len_t)(crepe_buf[0] - 1);
+
+#if CREPE_NET
+    /* SEQ 0 marks the board's unsolicited frames: an answer with it could
+     * not be told from one, and go to the wrong link (the PC's SEQ runs
+     * 1..255) */
+    if (seq == 0)
+        return;
+    if (!link_ok(seq, type, plen))
+        return; /* refused without touching anything, last_seq included */
+#endif
 
     /* Only a CALL directly after the same CALL is a retransmission (stop and
      * wait: the PC resends before it sends anything else).  Forget the SEQ on
@@ -1305,6 +1376,23 @@ void crepe_dispatch(void)
     case CREPE_T_PING:
         reply(plen, seq, CREPE_T_PONG, 0);
         break;
+#if CREPE_NET
+    case CREPE_T_RESET:
+#if CREPE_CALL_TASK && defined(CREPE_PORT_HOST)
+        /* the simulator's restart cannot stop a function that runs on its
+         * worker: E_BUSY, and the shell asks for the program's restart */
+        if (call_running()) {
+            refuse(seq, CREPE_E_BUSY, 0, 0);
+            break;
+        }
+#endif
+        /* answered first, so the PC knows it was taken; reached only on the
+         * session's link (serial or an authenticated network session) */
+        crepe_buf[3] = 0;
+        reply(1, seq, CREPE_T_RET, 0);
+        crepe_port_restart();
+        break;
+#endif
     case CREPE_T_CALL:
         do_call(seq, plen);
         break;

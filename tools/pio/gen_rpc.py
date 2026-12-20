@@ -118,7 +118,14 @@ def bind(extra, quiet):
         env.Exit(1)  # noqa: F821
 
 
-GENERATED = ("rpc_table.c", "rpc_table_cpp.cpp")
+GENERATED = ("rpc_table.c", "rpc_table_cpp.cpp", "crepe_key.c")
+
+# the network link (docs/protocol.md 12): a project with a key file
+# (`crepe key new`) builds the runtime with it; bind writes src/crepe_key.c.
+# Without one, crepe_start_tcp() fails the build (crepe.h).
+if os.path.isfile(os.path.join(project, "crepe.key")) and "CREPE_NET_SET" not in env:  # noqa: F821
+    env["CREPE_NET_SET"] = True  # noqa: F821
+    env.Append(CPPDEFINES=[("CREPE_NET", 1)])  # noqa: F821
 
 
 def generated():

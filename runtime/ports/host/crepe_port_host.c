@@ -19,6 +19,11 @@
  * With CREPE_CALL_TASK (the simulator build) a CALL runs on a thread of its
  * own, as on ESP-IDF and Zephyr boards (docs/protocol.md 5.20): watches
  * and %repeat go on during a long call.
+ *
+ * With CREPE_NET (tools/build_host.py sim --key FILE) it also takes
+ * authenticated connections as a network board does (docs/protocol.md 12):
+ *   --net-port N   printed as "crepe-sim network on 127.0.0.1:N"
+ * The plain port stays the "serial" link.
  */
 #if defined(CREPE_PORT_HOST) && !defined(CREPE_HOST_NO_MAIN)
 
@@ -32,11 +37,17 @@
 #define _DARWIN_C_SOURCE 1
 #endif
 
+#ifdef _WIN32
+#define _CRT_RAND_S /* rand_s: the RNG of crepe_port_random */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "crepe.h"
 #include "crepe_host.h"
+#if CREPE_NET
+#include "crepe_net.h"
+#endif
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -254,12 +265,13 @@ static void cov_dump(void)
 #define COV_DUMP() ((void)0)
 #endif
 
-static void drop_client(void)
+/* why: what ended it (the tests print the sim's log when a link drops) */
+static void drop_client(const char *why, int err)
 {
     if (csock != BAD_SOCK) {
         closesock(csock);
         csock = BAD_SOCK;
-        printf("[sim] client disconnected\n");
+        printf("[sim] client disconnected (%s %d)\n", why, err);
         fflush(stdout);
         COV_DUMP();
     }
@@ -279,9 +291,16 @@ int16_t crepe_port_getc(void)
 #else
     if (rxn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { rxn = 0; return -1; }
 #endif
-    TX_LOCK_(); /* the call thread may be sending */
-    drop_client();                      /* 0 = orderly close, <0 = error */
-    TX_UNLOCK_();
+    {
+#ifdef _WIN32
+        int e = rxn < 0 ? WSAGetLastError() : 0;
+#else
+        int e = rxn < 0 ? errno : 0;
+#endif
+        TX_LOCK_(); /* the call thread may be sending */
+        drop_client(rxn == 0 ? "recv end" : "recv error", e); /* 0 = orderly close */
+        TX_UNLOCK_();
+    }
     return -1;
 }
 
@@ -306,7 +325,11 @@ void crepe_port_flush(void)
             continue;
         }
 #endif
-        drop_client();
+#ifdef _WIN32
+        drop_client("send error", WSAGetLastError());
+#else
+        drop_client("send error", errno);
+#endif
         break;
     }
     txn = 0;
@@ -401,16 +424,184 @@ static void exit_with_parent(long pid)
 }
 #endif
 
+#if CREPE_NET
+/* ---- the network link (protocol.md 12) ---------------------------------- */
+static sock_t nsock = BAD_SOCK;             /* its listener */
+static sock_t ns[CREPE_NET_SLOTS] = {BAD_SOCK, BAD_SOCK};
+static uint8_t nbuf[CREPE_NET_SLOTS][1024]; /* read, not yet taken */
+static int nn[CREPE_NET_SLOTS];
+
+int crepe_port_net_send(int s, const uint8_t *p, size_t n)
+{
+    size_t off = 0;
+    uint64_t until = crepe_host_micros64() + 500000u; /* ~500 ms, by the clock */
+    while (ns[s] != BAD_SOCK && off < n) {
+        int k = (int)send(ns[s], (const char *)p + off, (int)(n - off), 0);
+        if (k > 0) {
+            off += (size_t)k;
+            continue;
+        }
+        /* a peer that stops reading: given up after ~500 ms (crepe_net.h) */
+#ifdef _WIN32
+        if (WSAGetLastError() == WSAEWOULDBLOCK && crepe_host_micros64() < until) { Sleep(1); continue; }
+#else
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && crepe_host_micros64() < until) {
+            struct timespec ms = {0, 1000000L};
+            nanosleep(&ms, NULL);
+            continue;
+        }
+#endif
+        return -1;
+    }
+    return ns[s] == BAD_SOCK ? -1 : 0;
+}
+
+void crepe_port_net_close(int s)
+{
+    if (ns[s] != BAD_SOCK) {
+        closesock(ns[s]);
+        ns[s] = BAD_SOCK;
+        printf("[sim] network connection %d closed\n", s);
+        fflush(stdout);
+    }
+    nn[s] = 0;
+}
+
+void crepe_port_random(uint8_t *p, size_t n)
+{
+#ifdef _WIN32
+    while (n) {
+        unsigned v;
+        int k;
+        rand_s(&v);
+        for (k = 0; k < 4 && n; k++, n--)
+            *p++ = (uint8_t)(v >> (8 * k));
+    }
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(p, 1, n, f) != n) {
+        fprintf(stderr, "crepe-sim: no /dev/urandom\n");
+        exit(1);
+    }
+    fclose(f);
+#endif
+}
+
+void crepe_port_net_poll(void)
+{
+    int s;
+    if (nsock == BAD_SOCK)
+        return;
+    {
+        sock_t c = accept(nsock, NULL, NULL);
+        if (c != BAD_SOCK) {
+            int one = 1;
+            set_nonblock(c);
+            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+            s = crepe_net_accept();
+            if (s < 0) {
+                closesock(c); /* another is authenticating: refused */
+            } else {
+                ns[s] = c; /* the slot's socket, then its CHALLENGE */
+                nn[s] = 0;
+                printf("[sim] network connection %d\n", s);
+                fflush(stdout);
+                crepe_net_open(s);
+            }
+        }
+    }
+    for (s = 0; s < CREPE_NET_SLOTS; s++) {
+        int k, took;
+        if (ns[s] == BAD_SOCK)
+            continue;
+        if (nn[s] < (int)sizeof nbuf[s]) {
+            k = (int)recv(ns[s], (char *)nbuf[s] + nn[s], (int)sizeof nbuf[s] - nn[s], 0);
+            if (k == 0) {
+                crepe_net_gone(s);
+                crepe_port_net_close(s);
+                continue;
+            }
+            if (k < 0) {
+#ifdef _WIN32
+                if (WSAGetLastError() != WSAEWOULDBLOCK) {
+#else
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+#endif
+                    crepe_net_gone(s);
+                    crepe_port_net_close(s);
+                    continue;
+                }
+                k = 0;
+            }
+            nn[s] += k;
+        }
+        if (!nn[s])
+            continue;
+        took = crepe_net_rx(s, nbuf[s], (size_t)nn[s]);
+        if (took < 0) {
+            crepe_port_net_close(s); /* closed already if it sent a CLOSE */
+            continue;
+        }
+        memmove(nbuf[s], nbuf[s] + took, (size_t)(nn[s] - took));
+        nn[s] -= took;
+    }
+}
+
+/* RESET: the program starts over (a board's restart): the connections go,
+ * the runtime's state with them. */
+void crepe_port_restart(void)
+{
+    int s;
+    printf("[sim] restart\n");
+    fflush(stdout);
+    for (s = 0; s < CREPE_NET_SLOTS; s++) {
+        crepe_net_gone(s);
+        if (ns[s] != BAD_SOCK)
+            shutdown(ns[s], 1); /* the RET was sent: a graceful end, not a reset */
+        crepe_port_net_close(s);
+    }
+    TX_LOCK_();
+    drop_client("restart", 0);
+    TX_UNLOCK_();
+    crepe_init();
+}
+
+static int net_pending(void)
+{
+    int s;
+    for (s = 0; s < CREPE_NET_SLOTS; s++)
+        if (nn[s])
+            return 1;
+    return 0;
+}
+#endif
+
 static void wait_io(void)
 {
     fd_set rd;
     struct timeval tv;
-    sock_t s = (csock != BAD_SOCK) ? csock : lsock;
+    sock_t s = (csock != BAD_SOCK) ? csock : lsock, top = s;
     FD_ZERO(&rd);
     FD_SET(s, &rd);
+#if CREPE_NET
+    {
+        int i;
+        if (net_pending())
+            return; /* bytes read, not yet taken */
+        if (nsock != BAD_SOCK) {
+            FD_SET(nsock, &rd);
+            if (nsock > top) top = nsock;
+        }
+        for (i = 0; i < CREPE_NET_SLOTS; i++)
+            if (ns[i] != BAD_SOCK) {
+                FD_SET(ns[i], &rd);
+                if (ns[i] > top) top = ns[i];
+            }
+    }
+#endif
     tv.tv_sec = 0;
     tv.tv_usec = 2000;
-    select((int)s + 1, &rd, NULL, NULL, &tv);
+    select((int)top + 1, &rd, NULL, NULL, &tv);
 }
 
 int main(int argc, char **argv)
@@ -418,10 +609,17 @@ int main(int argc, char **argv)
     struct sockaddr_in a;
     socklen_t alen = sizeof a;
     int port = 5555, i, one = 1;
+#if CREPE_NET
+    int net_port = -1;
+#endif
 
     for (i = 1; i + 1 < argc; i++) {
         if (!strcmp(argv[i], "--port"))
             port = atoi(argv[++i]);
+#if CREPE_NET
+        else if (!strcmp(argv[i], "--net-port"))
+            net_port = atoi(argv[++i]);
+#endif
         else if (!strcmp(argv[i], "--parent")) {
             long pid = atol(argv[++i]);
             if (pid <= 0) { /* kill(0, 0) is the process group: never gone */
@@ -455,6 +653,25 @@ int main(int argc, char **argv)
     call_start();
 #endif
     printf("crepe-sim listening on 127.0.0.1:%u\n", ntohs(a.sin_port));
+#if CREPE_NET
+    if (net_port >= 0) {
+        struct sockaddr_in na;
+        socklen_t nlen = sizeof na;
+        nsock = socket(AF_INET, SOCK_STREAM, 0);
+        setsockopt(nsock, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+        memset(&na, 0, sizeof na);
+        na.sin_family = AF_INET;
+        na.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        na.sin_port = htons((uint16_t)net_port);
+        if (bind(nsock, (struct sockaddr *)&na, sizeof na) != 0 || listen(nsock, 4) != 0) {
+            fprintf(stderr, "crepe-sim: cannot listen on network port %d\n", net_port);
+            return 1;
+        }
+        getsockname(nsock, (struct sockaddr *)&na, &nlen);
+        set_nonblock(nsock);
+        printf("crepe-sim network on 127.0.0.1:%u\n", ntohs(na.sin_port));
+    }
+#endif
     fflush(stdout);
 
     for (;;) {

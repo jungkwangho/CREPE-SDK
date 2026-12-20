@@ -7,5 +7,8 @@ int main(void)
 {
     board_init();
     crepe_start(115200);
+#if CREPE_NET_BLE
+    crepe_start_ble(NULL); /* with a key (crepe key new) and ble.conf: west build ... -- -DEXTRA_CONF_FILE=ble.conf */
+#endif
     return 0;
 }

@@ -642,6 +642,12 @@ static void call_main(void *a, void *b, void *c)
 }
 #endif
 
+/* crepe_ble_zephyr.c: a PC wrote, connected or went - and is this the
+ * crepe thread (the one that may send to the network, with the call
+ * thread) */
+void crepe_port_zephyr_wake(void) { k_sem_give(&rx_sem); }
+int crepe_port_zephyr_is_poller(void) { return k_current_get() == &crepe_thread; }
+
 static void crepe_main(void *a, void *b, void *c)
 {
     (void)a;
@@ -659,15 +665,15 @@ void crepe_start(uint32_t baud)
     if (started)
         return;
     started = 1;
-    crepe_begin(baud);
 #if CREPE_CALL_TASK
     /* one priority below the CREPE thread: it answers whatever the call
      * does, time slicing or not (review A-L3) */
     k_thread_create(&call_thread, call_stack, K_THREAD_STACK_SIZEOF(call_stack), call_main, NULL, NULL, NULL,
                     CONFIG_CREPE_THREAD_PRIORITY + 1, 0, K_NO_WAIT);
     k_thread_name_set(&call_thread, "crepe_call");
-    crepe_call_async = 1; /* before the CREPE thread's first crepe_poll() */
+    crepe_call_async = 1; /* before the boot HELLO (crepe_begin) says the features */
 #endif
+    crepe_begin(baud);
     k_thread_create(&crepe_thread, crepe_stack, K_THREAD_STACK_SIZEOF(crepe_stack), crepe_main, NULL, NULL,
                     NULL, CONFIG_CREPE_THREAD_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(&crepe_thread, "crepe");

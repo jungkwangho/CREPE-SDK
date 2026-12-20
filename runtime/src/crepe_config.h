@@ -264,6 +264,42 @@ typedef uint16_t crepe_len_t;
 #endif
 #endif
 
+/* ---- network link (docs/protocol.md 12) ------------------------------------
+ * -DCREPE_NET=1: the port has a network link (crepe_start_tcp on ESP-IDF,
+ * the simulator's --key): authenticated records, one active link, E_LINK,
+ * HELLO take, RESET.  It needs the project's key (crepe_net_psk, written by
+ * the build from the key file).  Off unless the build turns it on. */
+#ifndef CREPE_NET
+#define CREPE_NET 0
+#endif
+
+/* -DCREPE_NET_BLE=1: the network link over BLE too (protocol.md 12.6;
+ * crepe_start_ble).  On by itself on ESP-IDF when the project turns on
+ * NimBLE (CONFIG_BT_NIMBLE_ENABLED) or Bluedroid's GATT server
+ * (CONFIG_BT_BLUEDROID_ENABLED, CONFIG_BT_GATTS_ENABLE) and has a key.
+ * Arduino-ESP32: -DCREPE_NET_BLE=1 in build_flags, as Bluetooth is always in
+ * its sdkconfig (ports/espidf/crepe_ble_nimble.c on C3/S3,
+ * crepe_ble_bluedroid.c on the classic ESP32).  Zephyr: on when the
+ * application turns on Bluetooth's peripheral role (CONFIG_BT_PERIPHERAL)
+ * and has a key (ports/zephyr/crepe_ble_zephyr.c). */
+#ifndef CREPE_NET_BLE
+#if CREPE_NET && defined(ESP_PLATFORM) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST) && !defined(ARDUINO) && \
+    defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#endif
+#if CREPE_NET && (defined(CONFIG_BT_NIMBLE_ENABLED) || (defined(CONFIG_BT_BLUEDROID_ENABLED) && defined(CONFIG_BT_GATTS_ENABLE) && \
+                                                defined(CONFIG_BT_BLE_42_FEATURES_SUPPORTED))) && \
+    !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST) && !defined(ARDUINO)
+#define CREPE_NET_BLE 1
+#elif CREPE_NET && defined(CREPE_PORT_ZEPHYR) && defined(CONFIG_BT_PERIPHERAL)
+#define CREPE_NET_BLE 1
+#else
+#define CREPE_NET_BLE 0
+#endif
+#endif
+
 /* ---- whole frames out ----------------------------------------------------
  * crepe_log() from another task than the one running crepe_poll() would mix
  * its bytes into a frame being sent (review #6 H1).  A port with tasks
@@ -396,9 +432,12 @@ extern "C" {
 #endif
 void crepe_esp_crash_load(void);
 void crepe_esp_crash_poll(void);
+void crepe_esp_crypto(int on);
 #ifdef __cplusplus
 }
 #endif
+/* a crash while HMAC runs: the report leaves the registers out (12.1) */
+#define CREPE_NET_CRYPTO(on) crepe_esp_crypto(on)
 #define CREPE_INIT_HOOK() crepe_esp_crash_load()
 #define CREPE_POLL_HOOK() crepe_esp_crash_poll()
 #endif

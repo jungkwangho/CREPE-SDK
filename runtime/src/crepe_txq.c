@@ -85,6 +85,25 @@ static inline uint32_t txq_ipsr(void)
 #define CREPE_IN_ISR() 0
 #endif
 
+/* May the calling task send a frame itself (else it is queued for
+ * crepe_poll)?  On lwIP a frame to the network link is a send() on a socket:
+ * from lwIP's own thread that waits for that thread, for ever, with
+ * TX_LOCK held (an ESP_LOG line of the netif glue, redirected: review M1),
+ * and from the Wi-Fi task it holds that task while the peer does not read.
+ * So while the session is on the network only the task that polls and the
+ * call worker send; the others' frames wait in the queue. */
+#if CREPE_NET && defined(ESP_PLATFORM) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST)
+uint8_t crepe_net_lwip_may_send(void);
+#define TX_DIRECT() crepe_net_lwip_may_send()
+#elif CREPE_NET && defined(CREPE_PORT_ZEPHYR)
+/* the same on Zephyr's Bluetooth: a notification waits for a buffer that
+ * Bluetooth's threads free (ports/zephyr/crepe_ble_zephyr.c) */
+uint8_t crepe_net_zephyr_may_send(void);
+#define TX_DIRECT() crepe_net_zephyr_may_send()
+#else
+#define TX_DIRECT() 1
+#endif
+
 /* ---- waiting for the transmitter (an answer, while a task's crepe_log
  * sends): let that task run - it may have a lower priority on one core ---- */
 #if defined(CREPE_TX_WAIT)
@@ -279,7 +298,7 @@ void crepe_txq_poll(void)
  * later, in order.  0: dropped (the queue was full). */
 static uint8_t TXQ_IRAM txq_send(uint8_t type, const uint8_t *p, crepe_len_t n)
 {
-    if (CREPE_IN_ISR() || !crepe_tx_begin(0))
+    if (CREPE_IN_ISR() || !TX_DIRECT() || !crepe_tx_begin(0))
         return crepe_txq_put(type, p, n);
     crepe_frame_out(p, n, 0, type);
     crepe_tx_end();
@@ -343,7 +362,7 @@ static void trace_put(const char *name, uint8_t kind, const void *v, uint8_t siz
     UNLOCK(s);
     /* a task sends it now (with what was queued before it), also while a call
      * runs; an interrupt, or a task while another sends, leaves it queued */
-    if (ok && !CREPE_IN_ISR() && crepe_tx_begin(0))
+    if (ok && !CREPE_IN_ISR() && TX_DIRECT() && crepe_tx_begin(0))
         crepe_tx_end();
 }
 

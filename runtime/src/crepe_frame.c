@@ -7,6 +7,9 @@
  * into it, dispatched synchronously, and the response is built in place.
  */
 #include "crepe.h"
+#if CREPE_NET
+#include "crepe_net.h"
+#endif
 
 #if CREPE_ENABLED
 
@@ -25,6 +28,37 @@ void CREPE_TX_UNLOCK(void);
 #else
 #define TX_LOCK() ((void)0)
 #define TX_UNLOCK() ((void)0)
+#endif
+
+#if CREPE_NET
+/* frames go to the link crepe_tx_link names: the serial port, or the
+ * network session as one FRAME record (crepe_net_flush, under TX_LOCK) */
+#define OUT_PUTC(b) (CREPE_LINK_IS_NET(crepe_tx_link) ? crepe_net_putc(b) : crepe_port_putc(b))
+#define OUT_FLUSH() (CREPE_LINK_IS_NET(crepe_tx_link) ? crepe_net_flush() : crepe_port_flush())
+
+/* Where a frame goes (protocol.md 12.5), chosen under TX_LOCK for each
+ * frame: an answer to the link of the request it answers (crepe_rx_link,
+ * which only the poll task sets and only the poll task answers on); anything
+ * unsolicited - LOG, DATA, SAMPLES, LOST, the boot HELLO, from any task - to
+ * the session's link, or to serial when there is none. */
+static void pick(uint8_t reply)
+{
+    if (reply) {
+        crepe_tx_link = crepe_rx_link;
+        crepe_tx_slot = crepe_rx_slot;
+    } else if (CREPE_LINK_IS_NET(crepe_active_link)) {
+        crepe_tx_link = crepe_active_link;
+        crepe_tx_slot = crepe_active_slot;
+    } else {
+        crepe_tx_link = CREPE_LINK_SERIAL;
+        crepe_tx_slot = -1;
+    }
+}
+#define PICK(reply) pick(reply)
+#else
+#define PICK(reply) ((void)0)
+#define OUT_PUTC(b) crepe_port_putc(b)
+#define OUT_FLUSH() crepe_port_flush()
 #endif
 
 static uint16_t crc_update(uint16_t crc, const uint8_t *p, crepe_len_t n)
@@ -59,11 +93,21 @@ static void rx_put(uint8_t b)
         rx_over = 1;
 }
 
+static void tx_raw_to(const uint8_t *raw, crepe_len_t n, uint8_t reply);
+
+/* a bad frame: the ERR (SEQ 0) answers the link it came on */
 static void send_err0(uint8_t code)
 {
     uint8_t raw[6];
+    uint16_t crc;
+    raw[0] = 2;
+    raw[1] = 0;
+    raw[2] = CREPE_T_ERR;
     raw[3] = code;
-    crepe_frame_send(raw, 1, 0, CREPE_T_ERR);
+    crc = crepe_crc16(raw, 4);
+    raw[4] = (uint8_t)crc;
+    raw[5] = (uint8_t)(crc >> 8);
+    tx_raw_to(raw, 6, 1);
 }
 
 uint8_t crepe_frame_feed(uint8_t b)
@@ -117,20 +161,28 @@ uint8_t crepe_frame_feed(uint8_t b)
 
 static void tx_block(const uint8_t *p, crepe_len_t run)
 {
-    crepe_port_putc((uint8_t)(run + 1));
+    OUT_PUTC((uint8_t)(run + 1));
     while (run--)
-        crepe_port_putc(*p++);
+        OUT_PUTC(*p++);
 }
 
+/* an answer (SEQ != 0) goes back to the request's link */
 void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
 {
+    tx_raw_to(raw, n, (uint8_t)(raw[1] != 0));
+}
+
+static void tx_raw_to(const uint8_t *raw, crepe_len_t n, uint8_t reply)
+{
     crepe_len_t i, start = 0;
+    (void)reply;
 #if CREPE_TXQ
     /* what is queued goes first, so a LOG stays before its call's RET */
     crepe_tx_begin(1);
 #endif
     TX_LOCK();
-    crepe_port_putc(0);
+    PICK(reply);
+    OUT_PUTC(0);
     for (i = 0; i < n; i++) {
         if (raw[i] == 0) {                       /* zero ends a block */
             tx_block(raw + start, (crepe_len_t)(i - start));
@@ -141,8 +193,8 @@ void crepe_frame_tx_raw(const uint8_t *raw, crepe_len_t n)
         }
     }
     tx_block(raw + start, (crepe_len_t)(n - start)); /* final block, maybe empty */
-    crepe_port_putc(0);
-    crepe_port_flush();
+    OUT_PUTC(0);
+    OUT_FLUSH();
     TX_UNLOCK();
 #if CREPE_TXQ
     crepe_tx_end();
@@ -168,9 +220,9 @@ static uint8_t piece_at(const pieces_t *s, crepe_len_t i)
 
 static void tx_piece_block(const pieces_t *s, crepe_len_t at, crepe_len_t run)
 {
-    crepe_port_putc((uint8_t)(run + 1));
+    OUT_PUTC((uint8_t)(run + 1));
     while (run--)
-        crepe_port_putc(piece_at(s, at++));
+        OUT_PUTC(piece_at(s, at++));
 }
 
 #if CREPE_TXQ
@@ -200,7 +252,8 @@ void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq
     s.p[1] = payload; s.n[1] = plen;
     s.p[2] = crc2; s.n[2] = 2;
     TX_LOCK();
-    crepe_port_putc(0);
+    PICK(seq != 0);
+    OUT_PUTC(0);
     for (i = 0; i < n; i++) {
         if (piece_at(&s, i) == 0) {
             tx_piece_block(&s, start, (crepe_len_t)(i - start));
@@ -211,8 +264,8 @@ void crepe_frame_send_from(const uint8_t *payload, crepe_len_t plen, uint8_t seq
         }
     }
     tx_piece_block(&s, start, (crepe_len_t)(n - start));
-    crepe_port_putc(0);
-    crepe_port_flush();
+    OUT_PUTC(0);
+    OUT_FLUSH();
     TX_UNLOCK();
 }
 #endif
@@ -251,10 +304,43 @@ void crepe_poll(void)
 #if CREPE_TXQ
     crepe_txq_poll(); /* what interrupts and other tasks queued */
 #endif
+#if CREPE_NET
+    crepe_port_net_poll(); /* accept, read the sockets: crepe_net_accept / rx */
+    crepe_net_tick();
+    {
+        /* a verified frame from the network session: fed whole, so a
+         * serial frame half in the buffer is dropped (its PC resends) */
+        int s;
+        size_t n, i;
+        const uint8_t *w;
+        while ((w = crepe_net_frame(&s, &n)) != 0) {
+            uint8_t done = 0;
+            rx_reset();
+            crepe_rx_link = CREPE_NET_LINK_OF(s);
+            crepe_rx_slot = (int8_t)s; /* the answer goes back where it came from */
+            for (i = 0; i < n && !done; i++)
+                if (crepe_frame_feed(w[i])) {
+                    crepe_dispatch();
+                    done = 1;
+                }
+            crepe_net_frame_done(s);
+            rx_reset();
+        }
+    }
+    if ((c = crepe_port_getc()) < 0)
+        return;
+    crepe_rx_link = CREPE_LINK_SERIAL;
+    crepe_rx_slot = -1;
+    do {
+        if (crepe_frame_feed((uint8_t)c))
+            crepe_dispatch();
+    } while ((c = crepe_port_getc()) >= 0);
+#else
     while ((c = crepe_port_getc()) >= 0) {
         if (crepe_frame_feed((uint8_t)c))
             crepe_dispatch();
     }
+#endif
 }
 
 #endif /* CREPE_ENABLED */
