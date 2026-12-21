@@ -1318,8 +1318,11 @@ static int link_ok(uint8_t seq, uint8_t type, crepe_len_t plen)
     uint8_t rx = crepe_rx_link;
     int same = crepe_active_link == rx && (!CREPE_LINK_IS_NET(rx) || crepe_active_slot == crepe_rx_slot);
     if (same || crepe_active_link == CREPE_LINK_NONE || (type == CREPE_T_HELLO && plen >= 1 && crepe_buf[3] == 1)) {
-        if (type == CREPE_T_HELLO)
+        if (type == CREPE_T_HELLO) {
+            if (rx == CREPE_LINK_SERIAL)
+                crepe_serial_closed = 0; /* an older close is not this session's (review L1) */
             crepe_net_set_active(rx, CREPE_LINK_IS_NET(rx) ? crepe_rx_slot : -1);
+        }
         return 1;
     }
     err(seq, CREPE_E_LINK, 1, crepe_active_link, 0);
@@ -1391,6 +1394,14 @@ void crepe_dispatch(void)
         crepe_buf[3] = 0;
         reply(1, seq, CREPE_T_RET, 0);
         crepe_port_restart();
+        break;
+    case CREPE_T_RELEASE:
+        /* the PC ends the session (its shell quits): answered on the link,
+         * then no link is active, so another needs no take; reached only on
+         * the session's link (or with none active) */
+        crepe_buf[3] = 0;
+        reply(1, seq, CREPE_T_RET, 0);
+        crepe_net_set_active(CREPE_LINK_NONE, -1);
         break;
 #endif
     case CREPE_T_CALL:

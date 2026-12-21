@@ -36,6 +36,9 @@
  */
 #if defined(__ZEPHYR__) && defined(CONFIG_CREPE) && !defined(CREPE_PORT_HOST)
 #include "crepe.h"
+#if CREPE_NET
+#include "crepe_net.h"
+#endif
 
 #if CREPE_ENABLED
 #include <zephyr/kernel.h>
@@ -424,13 +427,26 @@ static void reset_check(struct k_timer *t)
     uart_line_ctrl_get(link, UART_LINE_CTRL_BAUD_RATE, &baud);
 #endif
 #ifdef CONFIG_UART_LINE_CTRL
-    /* the touch closes the port at 1200 baud (DTR off), as the Arduino core
-     * asks: a terminal that opens the port at 1200 keeps DTR on and is not
-     * sent to the bootloader (review #20 L2) */
-    if (baud == 1200) {
+    {
         uint32_t dtr = 0;
-        if (uart_line_ctrl_get(link, UART_LINE_CTRL_DTR, &dtr) == 0 && dtr)
+        int got = uart_line_ctrl_get(link, UART_LINE_CTRL_DTR, &dtr) == 0;
+        /* the touch closes the port at 1200 baud (DTR off), as the Arduino
+         * core asks: a terminal that opens the port at 1200 keeps DTR on
+         * and is not sent to the bootloader (review #20 L2) */
+        if (baud == 1200 && got && dtr)
             baud = 0;
+#if CREPE_NET
+        /* the PC closed the port (DTR on, then off): the serial session
+         * ends, a BLE or TCP connect needs no take (user request) */
+        static uint8_t dtr_seen;
+        if (got && dtr) {
+            dtr_seen = 1;
+            crepe_serial_closed = 0; /* opened again before the tick saw it (review L1) */
+        } else if (got && dtr_seen) {
+            dtr_seen = 0;
+            crepe_serial_closed = 1;
+        }
+#endif
     }
 #endif
     if (baud != CREPE_RESET_BAUD && baud != 1200) {

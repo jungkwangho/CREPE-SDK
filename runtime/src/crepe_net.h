@@ -167,6 +167,10 @@ extern int8_t crepe_tx_slot;
 /* the session's link changes (HELLO): both values under TX_LOCK, as other
  * tasks read them to send */
 void crepe_net_set_active(uint8_t link, int8_t slot);
+/* set by a port that sees the PC close the serial port (USB CDC: DTR going
+ * off), from any context: the next crepe_poll() ends a serial session, so
+ * a network link needs no take afterwards (protocol.md 12.5) */
+extern volatile uint8_t crepe_serial_closed;
 /* collect one outgoing frame for the TX slot; flush sends it as a FRAME */
 void crepe_net_putc(uint8_t b);
 void crepe_net_flush(void);

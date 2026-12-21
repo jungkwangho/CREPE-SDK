@@ -19,7 +19,8 @@ extern "C" {
 #define NUM_ANALOG_INPUTS (8)
 #define NUM_ANALOG_OUTPUTS (0)
 
-/* the LED next to the USB socket is power; this one is P0.15 */
+/* P0.15: the red LED (user test, V1940 clone); the blue one is the
+ * battery charger's status (blinks with no battery), not a GPIO */
 #define PIN_LED1 (15)
 #define LED_BUILTIN PIN_LED1
 #define LED_RED PIN_LED1

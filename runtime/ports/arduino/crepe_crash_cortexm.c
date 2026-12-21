@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * The crash report on Arduino Cortex-M boards without an OS: the RP2040
- * with the Arduino-Pico core, the UNO R4 (CREPE_CRASH_CORTEXM in
+ * The crash report on Arduino Cortex-M boards: the RP2040 with the
+ * Arduino-Pico core, the UNO R4, the Adafruit nRF52 core (FreeRTOS: a
+ * fault in a task stacks on its PSP) (CREPE_CRASH_CORTEXM in
  * crepe_config.h).  A hard fault saves the registers, the fault status and
  * the top of the stack in RAM the startup code leaves alone, then restarts
  * the board; the shell reads crepe_dump by name (with the ELF) when it
@@ -23,6 +24,30 @@
  * test: the board restarted with no report).  The copy stays until the
  * shell has cleared the record (review #31 M1: a second reset before the
  * shell connects would lose it).
+ *
+ * On the nRF52 the Adafruit bootloader runs at every reset too and uses
+ * the RAM after the SoftDevice's (0x20006000 on: board test, the record
+ * after .data came back zeroed).  The record lies at a fixed address in
+ * the SoftDevice's RAM instead, below the application RAM of the nRF52840
+ * and nRF52833 linker scripts (0x20006000; the nRF52832's starts at
+ * 0x20003600: no report there), which nothing uses while Bluefruit is not
+ * started (board test: kept over a reset).  With Bluefruit the SoftDevice
+ * may take it at the next start and the report is lost (or, if a record
+ * survives there, it is shown and its magic cleared in the SoftDevice's
+ * RAM).  A stay in the bootloader's UF2 or DFU mode starts the SoftDevice
+ * too, so a boot-time crash loop that stopped in the UF2 drive (GPREGRET
+ * 0x57) probably loses its report (not tested).
+ * The core's own HardFault_Handler is strong in utility/debug.cpp, which a
+ * sketch links with dbgMemInfo() or CFG_DEBUG (board test: "multiple
+ * definition"): CREPE takes the bus, usage and memory faults instead,
+ * enabled at start (a bad pointer, an undefined instruction, an unaligned
+ * multiple load); a fault the CPU escalates to a hard fault still goes
+ * to the core's handler, which restarts without a report: one in a handler
+ * at priority 0 (the SoftDevice's top levels once Bluefruit runs, another
+ * fault handler), with PRIMASK or FAULTMASK set, or before this file's
+ * constructor ran (a sketch's static constructors may run earlier).  A bad
+ * write usually arrives late, through the write buffer: an imprecise bus
+ * fault, its pc past the store and no BFAR.
  */
 #include "crepe.h"
 
@@ -31,6 +56,11 @@
 #if defined(CREPE_PORT_RP2040)
 #include <pico/bootrom.h>
 #define CREPE_NOINIT __attribute__((section(".uninitialized_data.crepe_dump")))
+#elif defined(CREPE_PORT_NRF52)
+#include <nrf.h>
+#define CREPE_DUMP_AT 0x20005C00 /* in the SoftDevice's RAM, below 0x20006000 */
+#define CREPE_STR_(x) #x
+#define CREPE_STR(x) CREPE_STR_(x)
 #else
 #include "bsp_api.h"
 #define CREPE_NOINIT __attribute__((section(".noinit.crepe_dump")))
@@ -50,7 +80,15 @@ struct crepe_dump {
     uint32_t stack[CREPE_DUMP_STACK];
     uint32_t crc;
 };
+#if defined(CREPE_PORT_NRF52)
+/* an absolute symbol the shell finds by name, as the others */
+_Static_assert(sizeof(struct crepe_dump) == 364u, "the .size below");
+_Static_assert(CREPE_DUMP_AT + 364u <= 0x20006000u, "below the application RAM of the nRF52840/52833 linker scripts");
+__asm__(".global crepe_dump\n.type crepe_dump, %object\n.set crepe_dump, " CREPE_STR(CREPE_DUMP_AT) "\n.size crepe_dump, 364\n");
+extern struct crepe_dump crepe_dump;
+#else
 CREPE_NOINIT struct crepe_dump crepe_dump;
+#endif
 extern const volatile uint32_t crepe_build_id;
 unsigned long millis(void);
 
@@ -66,7 +104,7 @@ static uint32_t crepe_dump_crc(const struct crepe_dump *d)
     return ~c;
 }
 
-#if !defined(CREPE_PORT_RP2040)
+#if defined(CREPE_PORT_RENESAS)
 /* the copy in VBTBKR, after the bootloader's double-tap word */
 #define CREPE_VBT_OFFSET 16u
 _Static_assert(CREPE_VBT_OFFSET + sizeof(struct crepe_dump) <= 512u, "the record fits in VBTBKR");
@@ -143,6 +181,9 @@ static void crepe_crash_stop(void)
 {
 #if defined(CREPE_PORT_RP2040)
     reset_usb_boot(0, 0);
+#elif defined(CREPE_PORT_NRF52)
+    NRF_POWER->GPREGRET = 0x57u; /* the Adafruit bootloader's UF2 drive */
+    crepe_reset();
 #else
     R_SYSTEM->PRCR = 0xA502u; /* the DFU bootloader, as the 1200 touch does */
     *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
@@ -204,7 +245,7 @@ __attribute__((used, noreturn)) void crepe_cortexm_fault(const uint32_t *frame, 
 #endif
     d->crc = crepe_dump_crc(d);
     d->magic = CREPE_DUMP_MAGIC;
-#if !defined(CREPE_PORT_RP2040)
+#if defined(CREPE_PORT_RENESAS)
     crepe_vbt_copy(crepe_vbt(), (const volatile uint8_t *)d, sizeof *d);
 #endif
     crepe_reset();
@@ -214,6 +255,8 @@ __attribute__((used, noreturn)) void crepe_cortexm_fault(const uint32_t *frame, 
  * (ARMv6-M: through the low registers) */
 #if defined(CREPE_PORT_RP2040)
 #define CREPE_HARDFAULT isr_hardfault
+#elif defined(CREPE_PORT_NRF52)
+#define CREPE_HARDFAULT crepe_fault_entry
 #else
 #define CREPE_HARDFAULT HardFault_Handler
 #endif
@@ -238,4 +281,18 @@ __attribute__((naked)) void CREPE_HARDFAULT(void)
         "bx r3                \n"
         ".ltorg               \n");
 }
+
+#if defined(CREPE_PORT_NRF52)
+void MemoryManagement_Handler(void) __attribute__((alias("crepe_fault_entry")));
+void BusFault_Handler(void) __attribute__((alias("crepe_fault_entry")));
+void UsageFault_Handler(void) __attribute__((alias("crepe_fault_entry")));
+
+/* the three faults reach their own handlers instead of escalating to the
+ * core's hard fault (division by zero still gives 0: CCR is left alone) */
+__attribute__((constructor)) static void crepe_faults_on(void)
+{
+    *(volatile uint32_t *)0xE000ED24u |= (1u << 16) | (1u << 17) | (1u << 18); /* SHCSR */
+    __asm__ volatile("dsb\n isb" ::: "memory");
+}
+#endif
 #endif

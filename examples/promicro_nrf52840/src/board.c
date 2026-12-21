@@ -11,7 +11,8 @@ uint32_t counter = 100;
 uint32_t counter_get(void) { return counter; }
 void counter_inc(void) { counter++; }
 
-/* The LED on P0.15 on (1) or off (0). */
+/* The red LED (P0.15) on (1) or off (0); the blinking blue one is the
+ * charger's, which the chip does not drive. */
 void led(uint8_t on) { digitalWrite(LED_BUILTIN, on ? HIGH : LOW); }
 
 /* GPIO by the number on the board: 6 = P0.06 ("006"), 32 + n = P1.n
@@ -40,6 +41,17 @@ uint16_t adc_read(uint8_t ch)
     return ch < sizeof pins / sizeof pins[0] ? (uint16_t)analogRead(pins[ch]) : 0;
 }
 
+/* The chip's supply (VDD, 3.3 V from its regulator) and its VDDH pin in
+ * millivolts, from the ADC's own inputs (12 bits, 3.6 V full scale as
+ * main.cpp sets it, with the default analogReference).  On the nice!nano
+ * the battery (B+) feeds VDDH: battery_mv() is the battery's voltage when
+ * the board runs from it, no divider or pin needed; on USB it reads the
+ * USB supply after its diode (4.3 V measured without a battery).  Clones
+ * may differ; not tested with a battery. */
+uint16_t vdd_mv(void) { return (uint16_t)(analogReadVDD() * 3600u / 4096u); }
+
+uint16_t battery_mv(void) { return (uint16_t)(analogReadVDDHDIV5() * 5u * 3600u / 4096u); }
+
 /* The chip's temperature in degrees C (its own sensor, 0.25 degree steps). */
 float temp_c(void) { return readCPUTemperature(); }
 
@@ -58,3 +70,18 @@ void hang(void)
 }
 
 int32_t add(int32_t a, int32_t b) { return a + b; }
+
+/* The crash report: crash_now(1) writes through a bad pointer; the board
+ * restarts and the shell, given the ELF (F5 does), shows the line below,
+ * the fault and the calls.  noinline, noclone (this GCC has no noipa): the
+ * address stays an argument. */
+static int __attribute__((noinline, noclone)) crash_store(volatile int *p)
+{
+    *p = 1; return *p; /* <- the report names this line (one line: a bus
+                        * fault on a write is reported at a later instruction) */
+}
+
+int crash_now(int v)
+{
+    return crash_store((volatile int *)0x30000000u) + v; /* unmapped (0xF0000000 reads as 0 here) */
+}

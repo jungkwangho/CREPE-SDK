@@ -230,6 +230,7 @@ static uint32_t sess_of[CREPE_NET_SLOTS], sess_next;
 static uint8_t kid[4], kid_ok;
 
 uint8_t crepe_active_link = CREPE_LINK_NONE;
+volatile uint8_t crepe_serial_closed;
 int8_t crepe_active_slot = -1;
 uint8_t crepe_rx_link = CREPE_LINK_SERIAL;
 int8_t crepe_rx_slot = -1;
@@ -423,6 +424,11 @@ void crepe_net_tick(void)
 {
     uint32_t now = crepe_micros();
     int s;
+    if (crepe_serial_closed) {
+        crepe_serial_closed = 0;
+        if (crepe_active_link == CREPE_LINK_SERIAL)
+            crepe_net_set_active(CREPE_LINK_NONE, -1);
+    }
     for (s = 0; s < CREPE_NET_SLOTS; s++) {
         uint8_t d = slots[s].doomed;
         if (d == 0xFF) {

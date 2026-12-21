@@ -494,9 +494,11 @@ typedef uint32_t crepe_irq_t;
 /* the crash report from a hard fault (ports/arduino/crepe_crash_cortexm.c):
  * the Arduino-Pico core and the UNO R4 Minima, whose fault handlers are
  * weak; the Mbed core and the UNO R4 WiFi (cm_backtrace) have their own.
- * -DCREPE_NO_CRASH_DUMP: off */
+ * The Adafruit nRF52 core (nRF52840/52833: the record's RAM, see there)
+ * from its bus, usage and memory faults.  -DCREPE_NO_CRASH_DUMP: off */
 #if !defined(CREPE_NO_CRASH_DUMP) && ((defined(CREPE_PORT_RP2040) && defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)) || \
-                                      (defined(CREPE_PORT_RENESAS) && !defined(BACKTRACE_SUPPORT)))
+                                      (defined(CREPE_PORT_RENESAS) && !defined(BACKTRACE_SUPPORT)) || \
+                                      (defined(CREPE_PORT_NRF52) && (defined(NRF52840_XXAA) || defined(NRF52833_XXAA))))
 #define CREPE_CRASH_CORTEXM 1
 #if defined(CREPE_PORT_RENESAS)
 /* the record's copy in VBTBKR goes once the shell has cleared it */
