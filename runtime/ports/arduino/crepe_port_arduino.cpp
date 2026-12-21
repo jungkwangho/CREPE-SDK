@@ -26,6 +26,11 @@
  *           with PIO_FRAMEWORK_ARDUINO_ENABLE_CDC); opening it does not reset
  *           the board; the PC resets it with CREPE_RESET_BAUD (SysTick
  *           checks, CREPE_USB_RESET below).
+ *   nRF52:  Adafruit nRF52 core (FreeRTOS), e.g. Pro Micro nRF52840 /
+ *           nice!nano: Serial = TinyUSB CDC on the chip's USB; opening it
+ *           does not reset the board; the PC resets it with CREPE_RESET_BAUD
+ *           (a FreeRTOS timer checks).  The core itself takes the 1200-baud
+ *           touch into the bootloader's serial DFU (uploads).
  *
  * Sketch:
  *     #include <crepe.h>
@@ -33,11 +38,15 @@
  *     void loop()  { crepe_poll(); ... }
  */
 #if defined(ARDUINO) && (defined(__AVR__) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_STM32) || \
-                         defined(ARDUINO_ARCH_RENESAS)) && !defined(CREPE_PORT_HOST)
+                         defined(ARDUINO_ARCH_RENESAS) || defined(ARDUINO_NRF52_ADAFRUIT)) && !defined(CREPE_PORT_HOST)
 #include <Arduino.h>
 #include "crepe.h"
 #if CREPE_ENABLED && CREPE_USB_RESET && defined(ARDUINO_ARCH_RENESAS)
 #include <FspTimer.h>
+#endif
+#if CREPE_ENABLED && CREPE_USB_RESET && defined(ARDUINO_NRF52_ADAFRUIT)
+#include <FreeRTOS.h>
+#include <timers.h>
 #endif
 
 #if CREPE_ENABLED
@@ -46,7 +55,7 @@ extern "C" {
 int16_t crepe_port_getc(void) { return (int16_t)Serial.read(); }
 void crepe_port_putc(uint8_t b) { Serial.write(b); }
 #if defined(ARDUINO_ARCH_RP2040) || (defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT) || defined(USBCON) || \
-    (defined(ARDUINO_ARCH_RENESAS) && CREPE_USB_RESET)
+    (defined(ARDUINO_ARCH_RENESAS) && CREPE_USB_RESET) || (defined(ARDUINO_NRF52_ADAFRUIT) && defined(USE_TINYUSB))
 /* USB CDC (RP2040, ESP32-C3/S3, ATmega32U4, STM32 with USBCON): push the USB packet out now instead of
  * waiting for the next SOF poll.  (On a UART, Serial.flush() would only wait.) */
 void crepe_port_flush(void) { Serial.flush(); }
@@ -133,6 +142,34 @@ static void crepe_usb_reset_start(void)
         crepe_reset_timer.open() && crepe_reset_timer.start()) {
         crepe_usb_reset_on = 1;
     }
+}
+#elif CREPE_USB_RESET && defined(ARDUINO_NRF52_ADAFRUIT)
+/* Adafruit nRF52: TinyUSB takes the PC's SET_LINE_CODING in its own task
+ * (Serial.baud() changes even while a called function never returns in the
+ * loop task); a FreeRTOS software timer (the timer task runs above the loop
+ * task) sees the reset baud held for three checks and resets the chip into
+ * the sketch (GPREGRET stays 0: not the bootloader).  Every 100 ms, not 20:
+ * the board often runs on a battery and the timer wakes the chip from
+ * tickless idle (nRF review L4); a reset takes 0.3 s.  The core itself
+ * takes 1200 baud (DTR off) into the bootloader's serial-only DFU, which
+ * has no drive: `crepe bootsel --enter` sets GPREGRET to the UF2 mode
+ * through the protocol first, then this reset (user test). */
+static void crepe_reset_check(TimerHandle_t t)
+{
+    static uint8_t held;
+    (void)t;
+    if (Serial.baud() != CREPE_RESET_BAUD) {
+        held = 0;
+    } else if (++held >= 3) {
+        NVIC_SystemReset();
+    }
+}
+
+static void crepe_usb_reset_start(void)
+{
+    TimerHandle_t t = xTimerCreate("crepe", pdMS_TO_TICKS(100), pdTRUE, NULL, crepe_reset_check);
+    if (t && xTimerStart(t, 0) == pdPASS)
+        crepe_usb_reset_on = 1;
 }
 #elif CREPE_USB_RESET && defined(ARDUINO_ARCH_STM32)
 /* STM32duino: the core stores the PC's SET_LINE_CODING in its USB interrupt

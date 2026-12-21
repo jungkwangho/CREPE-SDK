@@ -120,6 +120,32 @@ int crepe_net_zephyr_sender_ok(void); /* ports/zephyr/crepe_ble_zephyr.c */
 #define CRYPTO(on) ((void)0)
 #endif
 
+/* The compression's working values (a..h: a keyed midstate inside an
+ * HMAC) are spilled to the stack below the caller and outlive the call: a
+ * MEM_READ of the task's stack would find them.  Each HMAC step that runs
+ * a block with the key overwrites that much stack after it (TCP review L6).
+ * Measured (gcc -Os/-O2/-O0; Xtensa, RISC-V, Cortex-M0+/M4): the dead
+ * chain hmac_final -> sha256_final -> sha256_update -> sha_block reaches
+ * 400-512 bytes below hmac_final's frame; an interrupt taken inside
+ * sha_block saves the registers below that (RISC-V about 140 bytes, more
+ * on Xtensa): 768 covers both with some margin, at about 250 bytes of
+ * peak stack over the hash itself. */
+#ifndef CREPE_NET_BURN
+#define CREPE_NET_BURN 768
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#define NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define NOINLINE __declspec(noinline)
+#else
+#define NOINLINE
+#endif
+static NOINLINE void burn_stack(void)
+{
+    uint8_t b[CREPE_NET_BURN];
+    crepe_wipe(b, sizeof b);
+}
+
 void crepe_hmac_init(crepe_hmac_t *h, const uint8_t *key, size_t klen)
 {
     uint8_t k[64];
@@ -140,9 +166,15 @@ void crepe_hmac_init(crepe_hmac_t *h, const uint8_t *key, size_t klen)
     crepe_sha256_init(&h->in);
     crepe_sha256_update(&h->in, k, 64);
     crepe_wipe(k, sizeof k);
+    burn_stack();
 }
 
-void crepe_hmac_update(crepe_hmac_t *h, const uint8_t *p, size_t n) { crepe_sha256_update(&h->in, p, n); }
+void crepe_hmac_update(crepe_hmac_t *h, const uint8_t *p, size_t n)
+{
+    crepe_sha256_update(&h->in, p, n);
+    if (n)
+        burn_stack();
+}
 
 void crepe_hmac_final(crepe_hmac_t *h, uint8_t out[32])
 {
@@ -154,6 +186,7 @@ void crepe_hmac_final(crepe_hmac_t *h, uint8_t out[32])
     crepe_sha256_final(&h->in, out);
     crepe_wipe(inner, sizeof inner);
     crepe_wipe(h, sizeof *h);
+    burn_stack();
     CRYPTO(0);
 }
 

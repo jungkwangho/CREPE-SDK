@@ -55,6 +55,22 @@
 #include <pico/bootrom.h>
 #endif
 #endif
+/* nRF52 boards built for the Adafruit UF2 bootloader (the uf2 board
+ * variants: nice!nano, Pro Micro nRF52840, Feather; the image after the
+ * SoftDevice): GPREGRET 0x57 and a reset start its UF2 drive, as the
+ * Adafruit nRF52 Arduino core's 1200 baud touch does.  Keyed on the UF2
+ * output, which every such board in Zephyr turns on; a board without that
+ * bootloader built with CONFIG_BUILD_OUTPUT_UF2 by hand would only restart
+ * (nRF review L6). */
+#if (defined(CONFIG_SOC_SERIES_NRF52) || defined(CONFIG_SOC_SERIES_NRF52X)) && defined(CONFIG_BUILD_OUTPUT_UF2)
+#define CREPE_NRF_UF2 1
+#include <soc.h>
+static void crepe_nrf_uf2_boot(void)
+{
+    NRF_POWER->GPREGRET = 0x57u; /* DFU_MAGIC_UF2_RESET */
+    NVIC_SystemReset();
+}
+#endif
 #if defined(CONFIG_BOARD_ARDUINO_UNO_R4)
 #include <zephyr/init.h>
 #include <soc.h>
@@ -314,6 +330,8 @@ static void crepe_crash_stop(unsigned int reason)
     *(volatile uint32_t *)&R_SYSTEM->VBTBKR[0] = 0x07738135u;
     R_SYSTEM->PRCR = 0xA500u;
     NVIC_SystemReset();
+#elif defined(CREPE_NRF_UF2)
+    crepe_nrf_uf2_boot();
 #endif
     k_fatal_halt(reason);
 }
@@ -433,6 +451,10 @@ static void reset_check(struct k_timer *t)
             R_SYSTEM->PRCR = 0xA500u;
             NVIC_SystemReset();
         }
+#elif defined(CREPE_NRF_UF2)
+        /* 1200 baud: the Adafruit bootloader's UF2 drive (NICENANO ...) */
+        if (baud == 1200)
+            crepe_nrf_uf2_boot();
 #endif
         if (baud == CREPE_RESET_BAUD)
             sys_reboot(SYS_REBOOT_COLD);

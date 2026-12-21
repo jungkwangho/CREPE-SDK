@@ -9,6 +9,13 @@
 # brings it), entering the bootloader with the 1200-baud touch.  The first
 # time, from other firmware, press RESET twice if the touch is not taken.
 #
+# Pro Micro nRF52840 / nice!nano clones (-b promicro_nrf52840/nrf52840/uf2):
+# needs the hal_nordic module (west update hal_nordic); the image goes after
+# the SoftDevice the Adafruit UF2 bootloader keeps (0x26000).  F5 sends the
+# board to its NICENANO drive with the 1200-baud touch and copies zephyr.uf2
+# there; the first time, from other firmware, short RST to GND twice.  The
+# chip has BLE (ble.conf below), no Wi-Fi.
+#
 #   west build -b esp32c3_supermini      build (crepe bind included)
 #   west flash
 #   crepe shell --serial <port> --manifest rpc_manifest.json

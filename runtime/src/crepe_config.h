@@ -41,12 +41,20 @@
 #define CREPE_PORT_RP2040 1
 #elif defined(ARDUINO_ARCH_RENESAS)
 #define CREPE_PORT_RENESAS 1 /* Arduino UNO R4 (RA4M1, Cortex-M4) */
+#elif defined(ARDUINO_NRF52_ADAFRUIT)
+/* Adafruit nRF52 core (nRF52840 Feather, Pro Micro nRF52840 / nice!nano):
+ * FreeRTOS, Serial = TinyUSB CDC.  Interrupts are masked with BASEPRI, as
+ * the core's FreeRTOS does, never PRIMASK: the SoftDevice's levels (radio,
+ * once Bluefruit.begin() runs) must keep running (nRF review L1).  The
+ * register probes of %reg/%peek/%sample (reg_begin: FAULTMASK) still hold
+ * every interrupt off for a few accesses each. */
+#define CREPE_PORT_NRF52 1
 #elif (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)) && !defined(__ZEPHYR__)
 #define CREPE_PORT_ESP32 1 /* ESP32-C3 (RISC-V), ESP32-S3 (Xtensa) */
 #else
 #define CREPE_PORT_GENERIC 1
 #endif
-#if defined(CREPE_PORT_STM32) || defined(CREPE_PORT_STM32DUINO) || defined(CREPE_PORT_RP2040) || defined(CREPE_PORT_RENESAS)
+#if defined(CREPE_PORT_STM32) || defined(CREPE_PORT_STM32DUINO) || defined(CREPE_PORT_RP2040) || defined(CREPE_PORT_RENESAS) || defined(CREPE_PORT_NRF52)
 #define CREPE_CORTEX_M 1 /* PRIMASK interrupt masking, plain ROM tables */
 #endif
 
@@ -218,6 +226,10 @@ typedef uint16_t crepe_len_t;
 #else
 #define CREPE_USB_RESET 0
 #endif
+#elif defined(CREPE_PORT_NRF52) && defined(USE_TINYUSB) && !defined(CREPE_PORT_HOST)
+/* Adafruit nRF52840 boards: TinyUSB runs in its own task, a FreeRTOS timer
+ * checks the baud (ports/arduino); the nRF52832 has no USB */
+#define CREPE_USB_RESET 1
 #elif defined(__ZEPHYR__) && defined(CONFIG_CREPE) && (defined(CONFIG_USBD_CDC_ACM_CLASS) || defined(CONFIG_USB_CDC_ACM)) && \
     (defined(CONFIG_UART_USE_RUNTIME_CONFIGURE) || defined(CONFIG_UART_LINE_CTRL))
 /* only where the port can read the line coding (review #12 L1) */
@@ -451,6 +463,10 @@ void crepe_esp_crypto(int on);
 #define CREPE_RAM_END 0x20042000u /* 264 KB: SRAM0-3 striped + SRAM4/5 */
 #elif defined(CREPE_PORT_RENESAS) && (defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOWIFIR4) || defined(ARDUINO_UNOR4_MINIMA) || defined(ARDUINO_UNOR4_WIFI))
 #define CREPE_RAM_END 0x20008000u /* RA4M1: 32 KB */
+#elif defined(CREPE_PORT_NRF52) && defined(NRF52840_XXAA)
+#define CREPE_RAM_END 0x20040000u /* 256 KB (the SoftDevice keeps the start) */
+#elif defined(CREPE_PORT_NRF52) && defined(NRF52832_XXAA)
+#define CREPE_RAM_END 0x20010000u /* 64 KB */
 #elif defined(STM32F401xE)
 #define CREPE_RAM_END 0x20018000u /* 96 KB */
 #elif defined(STM32F411xE)
@@ -462,9 +478,18 @@ void crepe_esp_crypto(int on);
 #endif
 #endif
 #define CREPE_ADDR_TO_PTR(a) ((uint8_t *)(uintptr_t)(a))
+#if defined(CREPE_PORT_NRF52)
+/* BASEPRI at FreeRTOS's syscall level (from tasks and interrupts alike):
+ * the application's interrupts and tasks are held off, the SoftDevice's
+ * higher levels are not */
+#include <FreeRTOS.h>
+#define CREPE_IRQ_SAVE(s) do { (s) = portSET_INTERRUPT_MASK_FROM_ISR(); } while (0)
+#define CREPE_IRQ_RESTORE(s) portCLEAR_INTERRUPT_MASK_FROM_ISR(s)
+#else
 static inline uint32_t crepe_irq_save_(void) { uint32_t s; __asm__ __volatile__("mrs %0, primask\n cpsid i" : "=r"(s) :: "memory"); return s; }
 #define CREPE_IRQ_SAVE(s) do { (s) = crepe_irq_save_(); } while (0)
 #define CREPE_IRQ_RESTORE(s) do { __asm__ __volatile__("msr primask, %0" :: "r"(s) : "memory"); } while (0)
+#endif
 typedef uint32_t crepe_irq_t;
 /* the crash report from a hard fault (ports/arduino/crepe_crash_cortexm.c):
  * the Arduino-Pico core and the UNO R4 Minima, whose fault handlers are
