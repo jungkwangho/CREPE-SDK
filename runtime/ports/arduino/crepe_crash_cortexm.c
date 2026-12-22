@@ -37,6 +37,10 @@
  * RAM).  A stay in the bootloader's UF2 or DFU mode starts the SoftDevice
  * too, so a boot-time crash loop that stopped in the UF2 drive (GPREGRET
  * 0x57) probably loses its report (not tested).
+ * So in a build with CREPE's BLE link (CREPE_NET_BLE) the record is copied
+ * into the application's RAM before setup(), and the shell reads the copy:
+ * the fault writes at the fixed address, whatever the SoftDevice had there
+ * (the board restarts anyway).  The copy lives until the next restart.
  * The core's own HardFault_Handler is strong in utility/debug.cpp, which a
  * sketch links with dbgMemInfo() or CFG_DEBUG (board test: "multiple
  * definition"): CREPE takes the bus, usage and memory faults instead,
@@ -80,7 +84,11 @@ struct crepe_dump {
     uint32_t stack[CREPE_DUMP_STACK];
     uint32_t crc;
 };
-#if defined(CREPE_PORT_NRF52)
+#if defined(CREPE_PORT_NRF52) && CREPE_NET && CREPE_NET_BLE
+#define CREPE_DUMP_COPY 1
+_Static_assert(CREPE_DUMP_AT + sizeof(struct crepe_dump) <= 0x20006000u, "below the application RAM of the nRF52840/52833 linker scripts");
+struct crepe_dump crepe_dump; /* what the shell reads */
+#elif defined(CREPE_PORT_NRF52)
 /* an absolute symbol the shell finds by name, as the others */
 _Static_assert(sizeof(struct crepe_dump) == 364u, "the .size below");
 _Static_assert(CREPE_DUMP_AT + 364u <= 0x20006000u, "below the application RAM of the nRF52840/52833 linker scripts");
@@ -161,6 +169,17 @@ void crepe_r4_crash_poll(void)
 }
 #endif
 
+#if defined(CREPE_DUMP_COPY)
+/* before setup(), while the SoftDevice is still off */
+__attribute__((constructor)) static void crepe_dump_take(void)
+{
+    struct crepe_dump *at = (struct crepe_dump *)CREPE_DUMP_AT;
+    if (at->magic == CREPE_DUMP_MAGIC && at->size == sizeof *at && at->crc == crepe_dump_crc(at))
+        crepe_dump = *at;
+    at->magic = 0;
+}
+#endif
+
 static int crepe_in_ram(uint32_t a, uint32_t n)
 {
     return a >= CREPE_RAM_START && a + n <= CREPE_RAM_END && (a & 3u) == 0;
@@ -199,9 +218,19 @@ __attribute__((used, noreturn)) void crepe_cortexm_fault(const uint32_t *frame, 
 {
     struct crepe_dump *d = &crepe_dump;
     uint32_t i, ipsr, sp = 0;
+#if defined(CREPE_PORT_NRF52)
+    /* the SoftDevice's watch on its RAM and registers: off, or the writes
+     * below are a fault of their own */
+    NRF_MWU->INTENCLR = 0xFFFFFFFFu;
+    NRF_MWU->NMIENCLR = 0xFFFFFFFFu;
+    NRF_MWU->REGIONENCLR = 0xFFFFFFFFu;
+#endif
     if (millis() < CREPE_DUMP_BOOT_MS && d->magic == CREPE_DUMP_MAGIC && d->size == sizeof *d &&
         d->build_id == crepe_build_id && d->crc == crepe_dump_crc(d))
         crepe_crash_stop();
+#if defined(CREPE_DUMP_COPY)
+    d = (struct crepe_dump *)CREPE_DUMP_AT;
+#endif
     __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
     d->magic = 0;
     d->size = sizeof *d;

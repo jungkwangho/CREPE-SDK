@@ -9,7 +9,13 @@
 # PlatformIO builds this folder as a library from library.json and does not
 # read this file.  Paths are taken from this file's folder, so a component
 # folder elsewhere can include() it (the repository's examples).
-file(GLOB crepe_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/*.c")
+# ESP-IDF reads this file first in a CMake script, where CONFIGURE_DEPENDS is
+# an error (it stopped every idf.py build)
+if(CMAKE_SCRIPT_MODE_FILE)
+    file(GLOB crepe_srcs "${CMAKE_CURRENT_LIST_DIR}/src/*.c")
+else()
+    file(GLOB crepe_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/*.c")
+endif()
 
 # ESP-IDF 5.3 and later split "driver" into one component per peripheral.
 # IDF_PATH, else the environment's: ESP-IDF reads this file twice, the first

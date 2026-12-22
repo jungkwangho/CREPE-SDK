@@ -34,13 +34,14 @@ set_property(GLOBAL PROPERTY CREPE_DIR "${CREPE_DIR}")
 zephyr_library_named(crepe)
 file(GLOB crepe_srcs CONFIGURE_DEPENDS "${CREPE_DIR}/src/*.c")
 zephyr_library_sources(${crepe_srcs} "${CREPE_DIR}/ports/zephyr/crepe_port_zephyr.c"
-    "${CREPE_DIR}/ports/zephyr/crepe_ble_zephyr.c")
+    "${CREPE_DIR}/ports/zephyr/crepe_ble_zephyr.c" "${CREPE_DIR}/ports/zephyr/crepe_net_zephyr.c")
 
 # the network link (docs/protocol.md 12): an application with a key file
 # (`crepe key new`) builds everything with CREPE_NET=1, and crepe bind
 # writes the key into crepe_key.c beside the tables.  With Bluetooth's
 # peripheral role on (CONFIG_BT_PERIPHERAL) that is the BLE link
-# (crepe_start_ble).  A key added or removed later takes a pristine build.
+# (crepe_start_ble); with TCP sockets on (CONFIG_NET_TCP, CONFIG_NET_SOCKETS,
+# CONFIG_NET_IPV4) the TCP link (crepe_start_tcp).  A key added or removed later takes a pristine build.
 if(EXISTS "${APPLICATION_SOURCE_DIR}/crepe.key")
     zephyr_compile_definitions(CREPE_NET=1)
     set_property(GLOBAL PROPERTY CREPE_NET 1)

@@ -110,6 +110,9 @@ void crepe_sha256_final(crepe_sha256_t *c, uint8_t out[32])
 #elif defined(CREPE_PORT_ZEPHYR)
 int crepe_net_zephyr_sender_ok(void); /* ports/zephyr/crepe_ble_zephyr.c */
 #define NET_SENDER_OK() crepe_net_zephyr_sender_ok()
+#elif defined(CREPE_PORT_NRF52)
+int crepe_net_nrf52_sender_ok(void); /* ports/arduino/crepe_ble_bluefruit.cpp */
+#define NET_SENDER_OK() crepe_net_nrf52_sender_ok()
 #else
 #define NET_SENDER_OK() 1
 #endif

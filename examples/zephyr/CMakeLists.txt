@@ -26,6 +26,10 @@
 # (ESP32: west blobs fetch hal_espressif; the Bluetooth host needs the
 # mbedtls and tf-psa-crypto modules.)
 #
+# The Wi-Fi link (boards with an ESP32 that has Wi-Fi): F5 in VS Code adds it
+# (crepe_links.c joins the network, wifi.conf has the settings), then
+#   west build -b esp32c3_supermini -- "-DEXTRA_CONF_FILE=ble.conf;wifi.conf"
+#
 # The runtime is a Zephyr module: crepe/ in the application (the CREPE
 # extension copies it there; in the repository, ../../runtime).
 cmake_minimum_required(VERSION 3.20.0)

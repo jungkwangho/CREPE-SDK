@@ -107,8 +107,13 @@ int wifi_start(void)
     esp_wifi_set_max_tx_power(34); /* 8.5 dBm */
 #endif
     /* no modem sleep: the board answers at once, and it stops losing the
-     * AP's beacons (bcn_timeout, reason 200) */
+     * AP's beacons (bcn_timeout, reason 200).  With BLE the two share one
+     * radio, and Wi-Fi has to sleep in between */
+#if CREPE_NET_BLE
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+#else
     esp_wifi_set_ps(WIFI_PS_NONE);
+#endif
     return 0;
 #else
     return -1;

@@ -293,7 +293,8 @@ typedef uint16_t crepe_len_t;
  * its sdkconfig (ports/espidf/crepe_ble_nimble.c on C3/S3,
  * crepe_ble_bluedroid.c on the classic ESP32).  Zephyr: on when the
  * application turns on Bluetooth's peripheral role (CONFIG_BT_PERIPHERAL)
- * and has a key (ports/zephyr/crepe_ble_zephyr.c). */
+ * and has a key (ports/zephyr/crepe_ble_zephyr.c).  Adafruit nRF52 Arduino
+ * core: -DCREPE_NET_BLE=1 in build_flags (ports/arduino/crepe_ble_bluefruit.cpp). */
 #ifndef CREPE_NET_BLE
 #if CREPE_NET && defined(ESP_PLATFORM) && !defined(__ZEPHYR__) && !defined(CREPE_PORT_HOST) && !defined(ARDUINO) && \
     defined(__has_include)
@@ -309,6 +310,25 @@ typedef uint16_t crepe_len_t;
 #define CREPE_NET_BLE 1
 #else
 #define CREPE_NET_BLE 0
+#endif
+#endif
+
+/* the nRF52 Arduino port has no network link but BLE: a key without it
+ * changes nothing */
+#if CREPE_NET && defined(CREPE_PORT_NRF52) && !CREPE_NET_BLE
+#undef CREPE_NET
+#define CREPE_NET 0
+#endif
+
+/* The TCP link of the Zephyr port (ports/zephyr/crepe_net_zephyr.c): on when
+ * the application has TCP sockets and a key.  Other ports with a network
+ * link always have it. */
+#ifndef CREPE_NET_TCP
+#if CREPE_NET && (defined(CREPE_PORT_NRF52) || (defined(CREPE_PORT_ZEPHYR) && \
+    !(defined(CONFIG_NET_TCP) && defined(CONFIG_NET_SOCKETS) && defined(CONFIG_NET_IPV4))))
+#define CREPE_NET_TCP 0
+#else
+#define CREPE_NET_TCP CREPE_NET
 #endif
 #endif
 
@@ -456,7 +476,17 @@ void crepe_esp_crypto(int on);
 
 #elif defined(CREPE_CORTEX_M)
 #ifndef CREPE_RAM_START
+#if defined(CREPE_PORT_NRF52) && CREPE_NET && CREPE_NET_BLE
+/* the application's RAM: a write into the SoftDevice's, below it, stops the
+ * board while Bluetooth is on (the core's linker scripts) */
+#if defined(NRF52832_XXAA)
+#define CREPE_RAM_START 0x20003600u
+#else
+#define CREPE_RAM_START 0x20006000u
+#endif
+#else
 #define CREPE_RAM_START 0x20000000u
+#endif
 #endif
 #ifndef CREPE_RAM_END
 #if defined(CREPE_PORT_RP2040)

@@ -161,9 +161,20 @@ int crepe_start_ble(const char *name);
 #endif
 #endif
 #if defined(CREPE_PORT_ZEPHYR)
-/* Zephyr: the BLE link (ports/zephyr/crepe_ble_zephyr.c); no TCP link yet.
- * The board's name: CREPE-xxxx (the end of the chip's ID, CONFIG_HWINFO)
- * unless set, before crepe_start_ble. */
+/* Zephyr: the TCP link (ports/zephyr/crepe_net_zephyr.c) and the BLE link
+ * (ports/zephyr/crepe_ble_zephyr.c).  The board's name: CREPE-xxxx (the end of
+ * the chip's ID, CONFIG_HWINFO) unless set, before a link starts.
+ *
+ * crepe_start_tcp(port, flags): as on ESP-IDF, but it may be called before
+ * the network is up.  CREPE_TCP_MDNS uses Zephyr's mDNS responder
+ * (CONFIG_MDNS_RESPONDER, CONFIG_DNS_SD, CONFIG_NET_HOSTNAME_ENABLE). */
+#define CREPE_TCP_MDNS 0x01
+#if CREPE_NET && CREPE_NET_TCP
+int crepe_start_tcp(uint16_t port, uint8_t flags);
+#elif defined(__GNUC__)
+__attribute__((error("crepe_start_tcp needs TCP sockets (Zephyr: CONFIG_NETWORKING, CONFIG_NET_IPV4, CONFIG_NET_TCP and CONFIG_NET_SOCKETS) and the network key (crepe key new)")))
+int crepe_start_tcp(uint16_t port, uint8_t flags);
+#endif
 #if CREPE_NET
 void crepe_set_name(const char *name);
 const char *crepe_name(void);
@@ -174,6 +185,24 @@ int crepe_ble_register(void);
 int crepe_ble_gap_event(void *event);
 #elif defined(__GNUC__)
 __attribute__((error("crepe_start_ble needs Bluetooth (Zephyr: CONFIG_BT=y and CONFIG_BT_PERIPHERAL=y in prj.conf) and the network key (crepe key new)")))
+int crepe_start_ble(const char *name);
+#endif
+#endif
+#if defined(CREPE_PORT_NRF52)
+/* Adafruit nRF52 Arduino core: the BLE link (ports/arduino/crepe_ble_bluefruit.cpp),
+ * with -DCREPE_NET_BLE=1 in build_flags and the project's key.
+ * crepe_start_ble(name or NULL), in setup() after crepe_begin(): CREPE starts
+ * Bluefruit and advertises.  A program that runs Bluefruit itself calls
+ * crepe_ble_register() after Bluefruit.begin() instead and advertises itself.
+ * The board's name: CREPE-xxxx unless set before. */
+#if CREPE_NET && CREPE_NET_BLE
+int crepe_start_ble(const char *name);
+int crepe_ble_register(void);
+int crepe_ble_gap_event(void *event);
+void crepe_set_name(const char *name);
+const char *crepe_name(void);
+#else
+__attribute__((error("crepe_start_ble needs -DCREPE_NET_BLE=1 in build_flags (platformio.ini) and the network key (crepe key new)")))
 int crepe_start_ble(const char *name);
 #endif
 #endif

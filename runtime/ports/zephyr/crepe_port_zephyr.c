@@ -684,6 +684,9 @@ static void call_main(void *a, void *b, void *c)
  * crepe thread (the one that may send to the network, with the call
  * thread) */
 void crepe_port_zephyr_wake(void) { k_sem_give(&rx_sem); }
+#if CREPE_NET
+int crepe_net_zephyr_wait_ms(void); /* crepe_ble_zephyr.c */
+#endif
 int crepe_port_zephyr_is_poller(void) { return k_current_get() == &crepe_thread; }
 
 static void crepe_main(void *a, void *b, void *c)
@@ -692,8 +695,13 @@ static void crepe_main(void *a, void *b, void *c)
     (void)b;
     (void)c;
     for (;;) {
-        /* sleep until a byte comes (or 10 ms pass) instead of spinning */
+        /* sleep until a byte comes (or 10 ms pass; 1 ms with a TCP
+         * connection) instead of spinning */
+#if CREPE_NET
+        k_sem_take(&rx_sem, K_MSEC(crepe_net_zephyr_wait_ms()));
+#else
         k_sem_take(&rx_sem, K_MSEC(10));
+#endif
         crepe_poll();
     }
 }

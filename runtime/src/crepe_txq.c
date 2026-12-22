@@ -100,6 +100,10 @@ uint8_t crepe_net_lwip_may_send(void);
  * Bluetooth's threads free (ports/zephyr/crepe_ble_zephyr.c) */
 uint8_t crepe_net_zephyr_may_send(void);
 #define TX_DIRECT() crepe_net_zephyr_may_send()
+#elif CREPE_NET && defined(CREPE_PORT_NRF52)
+/* and on Bluefruit (ports/arduino/crepe_ble_bluefruit.cpp) */
+uint8_t crepe_net_nrf52_may_send(void);
+#define TX_DIRECT() crepe_net_nrf52_may_send()
 #else
 #define TX_DIRECT() 1
 #endif
@@ -112,6 +116,10 @@ uint8_t crepe_net_zephyr_may_send(void);
 #define CREPE_TX_WAIT() k_msleep(1)
 #elif defined(CREPE_PORT_ESP32)
 #include "freertos/task.h"
+#define CREPE_TX_WAIT() vTaskDelay(1)
+#elif defined(CREPE_PORT_NRF52)
+#include <FreeRTOS.h>
+#include <task.h>
 #define CREPE_TX_WAIT() vTaskDelay(1)
 #else
 #define CREPE_TX_WAIT() ((void)0) /* the owner is on the other core */

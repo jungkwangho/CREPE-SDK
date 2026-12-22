@@ -790,6 +790,18 @@ static void do_mem(uint8_t seq, uint8_t type, crepe_len_t plen)
 #endif
 
 #if CREPE_REG
+#if defined(CREPE_PORT_NRF52) && CREPE_NET && CREPE_NET_BLE
+#include <nrf_nvic.h>
+#include <nrf_sdm.h>
+#include <nrf_soc.h>
+/* the SoftDevice's peripherals (POWER/CLOCK, RADIO, TIMER0, RTC0, ...; a
+ * peripheral's number is its interrupt's and its 4 KB page's) */
+static uint8_t reg_softdevice(uint32_t addr, uint32_t n)
+{
+    uint32_t a = (addr - 0x40000000u) >> 12, b = (addr + n - 1u - 0x40000000u) >> 12;
+    return (a < 32u && (__NRF_NVIC_SD_IRQS_0 >> a & 1u)) || (b < 32u && (__NRF_NVIC_SD_IRQS_0 >> b & 1u));
+}
+#endif
 #if !CREPE_MEM
 static uint32_t get32(const uint8_t *p) { return get16(p) | ((uint32_t)get16(p + 2) << 16); }
 #endif
@@ -962,6 +974,29 @@ static void do_reg(uint8_t seq, uint8_t type, crepe_len_t plen)
         refuse(seq, CREPE_E_RANGE, 0, 0);
         return;
     }
+#if defined(CREPE_PORT_NRF52) && CREPE_NET && CREPE_NET_BLE
+    /* once Bluetooth is on, a write to a register of the SoftDevice's stops
+     * the board: refused.  It has a call for GPREGRET (`crepe bootsel
+     * --enter`) */
+    if (type == CREPE_T_REG_WRITE && reg_softdevice(addr, n)) {
+        uint8_t on = 0;
+        (void)sd_softdevice_is_enabled(&on);
+        if (on && !(addr == 0x4000051Cu && cnt == 1)) {
+            refuse(seq, CREPE_E_RANGE, 0, 0);
+            return;
+        }
+        if (on) {
+            last_seq = seq;
+            if (sd_power_gpregret_clr(0, 0xFFu) != NRF_SUCCESS || sd_power_gpregret_set(0, p[5]) != NRF_SUCCESS) {
+                err(seq, CREPE_E_BUS, 0, 0, 1);
+                return;
+            }
+            p[0] = 0;
+            reply(1, seq, CREPE_T_RET, 1);
+            return;
+        }
+    }
+#endif
     CREPE_REG_BEGIN();
     if (type == CREPE_T_REG_READ) {
         /* the request's fields are in locals: the values go over them */

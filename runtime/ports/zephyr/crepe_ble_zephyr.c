@@ -2,8 +2,8 @@
  * Zephyr's Bluetooth host: the GATT service of the ESP-IDF ports (RX written
  * by the PC, TX notified to it) carrying the same records.  crepe_net.c does
  * the authentication on its BLE slot; this file moves the bytes, and gives
- * crepe_net.c what a network port gives (the TCP slots stay empty: Zephyr
- * has no crepe_start_tcp yet).
+ * crepe_net.c what a network port gives besides the TCP slots, which are
+ * crepe_net_zephyr.c's (empty without CREPE_NET_TCP).
  *
  * The service is defined at build time (BT_GATT_SERVICE_DEFINE): a program
  * running Bluetooth itself has it already and advertises the board itself;
@@ -48,25 +48,32 @@ void crepe_set_name(const char *name)
     board_name[n] = 0;
 }
 
+/* the chip ID's last two bytes in hex; 0 (and "") without an ID */
+int crepe_zephyr_chip4(char out[5])
+{
+    static const char hex[] = "0123456789abcdef";
+    uint8_t id[16] = {0};
+    int n = 0; /* ssize_t needs headers a build without Bluetooth lacks */
+#if defined(CONFIG_HWINFO)
+    n = hwinfo_get_device_id(id, sizeof id);
+#endif
+    out[0] = 0;
+    if (n < 2)
+        return 0;
+    out[0] = hex[id[n - 2] >> 4];
+    out[1] = hex[id[n - 2] & 15];
+    out[2] = hex[id[n - 1] >> 4];
+    out[3] = hex[id[n - 1] & 15];
+    out[4] = 0;
+    return 1;
+}
+
 const char *crepe_name(void)
 {
     if (!board_name[0]) {
-        static const char hex[] = "0123456789abcdef";
-        uint8_t id[16] = {0};
-        int n = 0; /* ssize_t needs headers a build without Bluetooth lacks */
-#if defined(CONFIG_HWINFO)
-        n = hwinfo_get_device_id(id, sizeof id);
-#endif
-        if (n < 2) {
-            memcpy(board_name, "CREPE", 6); /* no ID to tell boards apart */
-        } else {
-            memcpy(board_name, "CREPE-", 6);
-            board_name[6] = hex[id[n - 2] >> 4];
-            board_name[7] = hex[id[n - 2] & 15];
-            board_name[8] = hex[id[n - 1] >> 4];
-            board_name[9] = hex[id[n - 1] & 15];
-            board_name[10] = 0;
-        }
+        memcpy(board_name, "CREPE-", 6);
+        if (!crepe_zephyr_chip4(board_name + 6))
+            board_name[5] = 0; /* no ID to tell boards apart */
     }
     return board_name;
 }
@@ -80,7 +87,12 @@ void crepe_port_random(uint8_t *p, size_t n)
     sys_rand_get(p, n);
 }
 
-/* no TCP on Zephyr yet: its slots never open */
+#if CREPE_NET_TCP
+void crepe_zephyr_tcp_poll(void); /* crepe_net_zephyr.c */
+int crepe_zephyr_tcp_open(void);
+void crepe_zephyr_tcp_end(void);
+#else
+/* no TCP sockets in this build: those slots never open */
 int crepe_port_net_send(int slot, const uint8_t *p, size_t n)
 {
     (void)slot;
@@ -89,17 +101,33 @@ int crepe_port_net_send(int slot, const uint8_t *p, size_t n)
     return -1;
 }
 void crepe_port_net_close(int slot) { (void)slot; }
+#endif
 
 void crepe_port_net_poll(void)
 {
+#if CREPE_NET_TCP
+    crepe_zephyr_tcp_poll();
+#endif
 #if CREPE_NET_BLE
     crepe_port_ble_poll();
 #endif
 }
 
+/* how long the crepe thread may sleep, in ms: a socket does not wake it (BLE
+ * and the UART do) */
+int crepe_net_zephyr_wait_ms(void)
+{
+#if CREPE_NET_TCP
+    if (crepe_zephyr_tcp_open())
+        return 1;
+#endif
+    return 10;
+}
+
 /* may this thread send a frame now (crepe_txq.c), and the last word under
- * the TX lock (crepe_net.c): while a PC is connected over BLE, only the
- * crepe thread and the call thread */
+ * the TX lock (crepe_net.c): while a PC is connected over BLE or the session
+ * is on TCP, only the crepe thread and the call thread (the network's own
+ * threads would wait for themselves) */
 int crepe_net_zephyr_sender_ok(void)
 {
 #if CREPE_CALL_TASK
@@ -548,6 +576,9 @@ int crepe_start_ble(const char *name)
  * connection, then restart */
 void crepe_port_restart(void)
 {
+#if CREPE_NET_TCP
+    crepe_zephyr_tcp_end();
+#endif
     k_msleep(100);
 #if CREPE_NET_BLE
     {
